@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "short-arc-posterior"
+version = "0.1.0"
+description = "Exact Bayesian posteriors of angles-only too-short arcs, their Gaussian approximations, and the samplers that can be trusted on them"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Hamoud Alshammari" }]
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-cov", "emcee"]
+scripts = ["matplotlib"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra -m 'not slow'"
+markers = [
+    "slow: long-running tests, excluded from the fast suite (run with -m slow)",
+]
+
+[tool.coverage.run]
+source = ["short_arc_posterior"]

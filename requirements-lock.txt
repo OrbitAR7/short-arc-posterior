@@ -1,0 +1,24 @@
+# Package versions the test suite was verified with (Python 3.13.5).
+# Install this file first, then the package itself:
+#   python -m pip install -r requirements-lock.txt
+#   python -m pip install --no-deps -e .
+numpy==2.3.4
+scipy==1.16.3
+matplotlib==3.10.6
+pytest==9.1.1
+pytest-cov==6.0.0
+coverage==7.6.10
+emcee==3.1.6
+# Transitive dependencies of the above
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+iniconfig==2.3.1
+kiwisolver==1.5.1
+packaging==26.4
+pillow==13.0.0
+pluggy==1.7.0
+Pygments==2.21.0
+pyparsing==3.3.3
+python-dateutil==4.0.0
+tzdata==2026.6
