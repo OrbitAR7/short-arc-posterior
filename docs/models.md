@@ -1,0 +1,133 @@
+# Models
+
+This file states every model, prior and constant used in the package, with its source. Code references are to `src/short_arc_posterior/`. Sections marked *to be written* are filled in as the code is added.
+
+## 1. Units and conventions
+
+| Quantity | Unit |
+|---|---|
+| Time | s (epochs as seconds from a reference epoch) |
+| Position, range | km |
+| Velocity, range rate | km s⁻¹ |
+| Angles in the library | rad |
+| Angles at script input and output | arcsec |
+| Gravitational parameter μ | km³ s⁻² |
+
+Frames:
+- **Inertial frame.** GCRF, treated as inertial. Precession, nutation and polar motion are ignored, because all observations are simulated with the same model that inverts them.
+- **Earth-fixed frame.** WGS 84, related to the inertial frame by a rotation about z through the Earth rotation angle θ(t) = θ₀ + ω⊕ t, with ω⊕ = 7.292115 × 10⁻⁵ rad s⁻¹ (WGS 84). θ₀ is a scenario parameter. No sidereal-time model is needed, because no real epochs are used (`site.py`).
+- **Topocentric angles.** Right ascension α and declination δ of the line of sight from the site to the object, in the inertial frame. Light time and aberration are ignored.
+
+## 2. Constants
+
+| Symbol | Value | Source | Code |
+|---|---|---|---|
+| μ | 398600.4418 km³ s⁻² | WGS 84 (NGA 2014) | `constants.MU_EARTH` |
+| R⊕ | 6378.137 km | WGS 84 | `constants.R_EARTH` |
+| f | 1/298.257223563 | WGS 84 | `constants.FLATTENING` |
+| ω⊕ | 7.292115 × 10⁻⁵ rad s⁻¹ | WGS 84 | `constants.OMEGA_EARTH` |
+| J2 | −√5 C̄₂₀ = 1.0826267 × 10⁻³ | EGM96 C̄₂₀ = −0.484165371736 × 10⁻³ (Lemoine et al. 1998) | `constants.J2_EARTH` |
+
+The same constants generate and invert every simulated observation, so their exact values do not affect any result.
+
+## 3. Site and observations
+
+The site is at geodetic latitude φ = 30° N, longitude 0, height 0 (`site.GENERIC_SITE`); it is not a real observatory. Its Earth-fixed position is
+
+  x = (N + h) cos φ cos λ, y = (N + h) cos φ sin λ, z = (N(1 − e²) + h) sin φ, N = R⊕ / √(1 − e² sin² φ),
+
+and its inertial velocity is ω⊕ ẑ × R.
+
+The measurement is the direction of the geometric line of sight ρ = r − R at the same instant (`measurement.py`):
+
+  α = atan2(ρ_y, ρ_x), δ = atan2(ρ_z, √(ρ_x² + ρ_y²)),
+
+with partial derivatives ∂α/∂ρ = (−ρ_y, ρ_x, 0)/(ρ_x² + ρ_y²) and ∂δ/∂ρ = (−ρ_x ρ_z, −ρ_y ρ_z, ρ_x² + ρ_y²)/(|ρ|² √(ρ_x² + ρ_y²)). Light time and aberration are ignored. Residuals in right ascension are wrapped to (−π, π] and multiplied by cos δ, so both residual components are arc lengths.
+
+**Tracklets** (`observations.py`). A tracklet has n equally spaced observations over duration τ, centred on its own time. The reference epoch t_ref of the estimated state is the centre of the first tracklet. Noise is Gaussian with standard deviation σ in declination and in right ascension × cos δ (default σ = 1″), so σ is an arc length in both directions. The starting attributable is a least-squares quadratic fit in time to the first tracklet's α and δ (Milani et al. 2004); the likelihood then refines it.
+
+**Truth orbits** (`scenarios.py`). Each truth orbit passes through a chosen geocentric latitude on the site's meridian at t = 0, with given a, e, i and true anomaly:
+
+| Class | a (km) | e | i | ν | Latitude at t = 0 | Elevation | Range |
+|---|---|---|---|---|---|---|---|
+| LEO | R⊕ + 550 | 0.001 | 53° | 40° | 29.8° | 89° | 550 km |
+| GTO | 24,400 | 0.73 | 27° | 150° | 20° | 78° | 24,732 km |
+| GEO | 42,164 | 0.0002 | 0.05° | 0° | 0° | 55° | 36,764 km |
+
+## 4. Dynamics
+
+**Two-body (`kepler.py`).** Universal-variable solution of Kepler's problem (Vallado 2013). With r₀ = |r₀|, σ₀ = r₀·v₀/√μ, α = 2/r₀ − v₀²/μ and ψ = αχ²,
+
+  √μ Δt = χ³ c₃(ψ) + σ₀ χ² c₂(ψ) + r₀ χ (1 − ψ c₃(ψ)),
+
+solved for χ by Newton's method safeguarded by bisection. The bracket uses dT/dχ = r and r ≥ r_p on the conic, so |χ| ≤ √μ |Δt| / r_p. The Stumpff functions c₂, c₃ use closed forms for |ψ| ≥ 1 and a 20-term power series below. The state follows from the Lagrange coefficients f = 1 − χ²c₂/r₀, g = Δt − χ³c₃/√μ, ḟ = √μ χ (ψc₃ − 1)/(r r₀), ġ = 1 − χ²c₂/r.
+
+The state transition matrix is the exact derivative of these expressions. χ depends on q = (r₀, σ₀, α) through Kepler's equation, so ∂χ/∂q = −(∂T/∂q)/r by the implicit function theorem. The q derivatives are then chained to (r₀, v₀) with ∂r₀/∂r₀ = r̂₀ᵀ, ∂σ₀/∂(r₀, v₀) = (v₀ᵀ, r₀ᵀ)/√μ and ∂α/∂(r₀, v₀) = (−2r₀ᵀ/r₀³, −2v₀ᵀ/μ).
+
+**J2 (`j2.py`).** Point mass plus the J2 zonal term, potential U = −μ/r + μJ2R⊕²(3z²/r² − 1)/(2r³), acceleration −∇U with the analytic gradient, integrated with DOP853 (rtol 10⁻¹², atol 10⁻⁹ km and 10⁻¹² km s⁻¹). The variational equations Φ̇ = AΦ are integrated alongside. The Earth's axis is the inertial z axis, as in the site model.
+
+## 5. Coordinates
+
+All three describe the six-dimensional state at the reference epoch (`coordinates.py`).
+
+**Attributable plus range** (Milani et al. 2004), ordered (α, δ, α̇, δ̇, ρ, ρ̇). With the unit line of sight u(α, δ),
+
+  r = R + ρ u, v = Ṙ + ρ̇ u + ρ(α̇ ∂u/∂α + δ̇ ∂u/∂δ).
+
+The Jacobian ∂(r, v)/∂(attributable) is analytic and does not depend on the site. Its determinant is |det| = ρ⁴ cos² δ: the position part is spherical coordinates (ρ² cos δ), and at fixed position the velocity is linear in (α̇, δ̇, ρ̇) with the same determinant.
+
+**Equinoctial elements** (Broucke and Cefola 1972), ordered (a, h, k, p, q, λ), with h = e sin(ω + Ω), k = e cos(ω + Ω), p = tan(i/2) sin Ω, q = tan(i/2) cos Ω and mean longitude λ = M + ω + Ω. They are singular only for unbound orbits and at i = 180°. The conversion to Cartesian solves F + h cos F − k sin F = λ for the eccentric longitude F. Its Jacobian is computed by complex-step differentiation (Squire and Trapp 1998), which is exact to rounding. The determinant has a closed form:
+
+  |det ∂(r, v)/∂(a, h, k, p, q, λ)| = 2 μ^{3/2} √a / (1 + p² + q²)².
+
+Derivation: Delaunay variables are canonical, so ∂(r, v)/∂(l, g, h, L, G, H) has unit determinant. With L = √(μa), G = L√(1 − e²) and H = G cos i, this gives |∂(r, v)/∂(a, e, i, Ω, ω, M)| = μ^{3/2} √a e sin i / 2. The map to equinoctial elements contributes e tan(i/2)/(2 cos²(i/2)). Dividing, and using cos²(i/2) = 1/(1 + p² + q²), gives the expression above.
+
+**Classical elements** are used only to build test and scenario orbits (`keplerian_to_cartesian`) and to give the equinoctial conversion an independent check.
+
+## 6. Prior: the admissible region
+
+The prior is uniform in (α, δ, α̇, δ̇, ρ, ρ̇) on the set of states whose two-body orbit is bound, has perigee radius r_p ≥ R⊕ + 100 km, and has a and e inside the class bounds (`admissible.py`; Milani et al. 2004, Tommei, Milani and Rossi 2007). The attributable directions are not bounded by the prior: the data confine them far inside any reasonable box, so a flat prior on them only adds a constant. A minimum range is not needed, because the perigee floor implies r ≥ R⊕ + 100 km.
+
+| Class | a (km) | e | Note |
+|---|---|---|---|
+| any | ≤ 1.5 R_GEO = 63,246 | — | general admissible region |
+| LEO | R⊕ + 200 to R⊕ + 2000 | — | |
+| GTO | 20,000 to 30,000 | 0.6 to 0.8 | |
+| GEO | R_GEO ± 1000 | ≤ 0.05 | R_GEO = (μ/ω⊕²)^{1/3} = 42,164.17 km |
+
+The class boxes are choices for this study, wide around the truth orbits. They are not taken from a published classification.
+
+**Closed form of the energy condition** (Milani et al. 2004). With w = α̇ ∂u/∂α + δ̇ ∂u/∂δ,
+
+  2E = (ρ̇ + c₁)² − c₁² + η²ρ² + c₂ρ + c₃ − 2μ/|R + ρu|,
+
+where c₁ = Ṙ·u, η² = α̇² cos²δ + δ̇², c₂ = 2Ṙ·w and c₃ = |Ṙ|². So a ≤ a_max (E ≤ −μ/2a_max) holds exactly when (ρ̇ + c₁)² ≤ W(ρ) = −μ/a_max + c₁² − η²ρ² − c₂ρ − c₃ + 2μ/|R + ρu|. With a lower bound a_min the allowed range rates at each ρ form two branches, one on each side of ρ̇ = −c₁.
+
+## 7. Likelihood
+
+For n observations, with whitened residuals e = ((α_obs − α) cos δ_obs, δ_obs − δ)/σ (right ascension wrapped to (−π, π]),
+
+  log L(x) = −½|e|² − 2n log(σ√(2π))  (`likelihood.py`).
+
+The Jacobian ∂e/∂x chains three analytic pieces: the angle partials, the first three rows of the two-body state transition matrix, and the attributable Jacobian. Propagation is batched over many states at once.
+
+## 8. Reference posterior
+
+The reference marginal posterior on (ρ, ρ̇) integrates out the attributable a = (α, δ, α̇, δ̇) with the Laplace approximation (`reference.py`):
+
+  m(ρ, ρ̇) = L(â) (2π)² det(H)^{−1/2} P(admissible | ρ, ρ̇),
+
+where â is the Gauss–Newton fit of a at fixed (ρ, ρ̇) and H = J_aᵀJ_a.
+
+**P(admissible).** This is the probability that a ~ N(â, H⁻¹) gives an admissible state. Each constraint function (energy for the a bounds, eccentricity, perigee radius) is linearized over the attributable's spread, using central differences with steps of one posterior standard deviation, and the per-constraint probabilities are multiplied. The product is exact when one constraint is near its bound. Using the indicator at â instead gave the same total mass but cut the marginal off sharply at the boundary. Importance sampling with that grid as proposal then missed about 1.7% of the posterior on a GEO-class tracklet.
+
+**Integration frame.** A fixed grid failed in two ways, and the doubling and importance-sampling checks caught both:
+- On a 20 s LEO tracklet the posterior is a ridge 0.002 km s⁻¹ wide in ρ̇. A 32 × 32 grid caught it only where a node happened to land, and put the mean 6σ from the truth.
+- With the GEO class prior the admissible range rates are two thin strips that cross the data ridge over a short stretch of range. Doubling the grid changed log Z by 4.6%.
+
+The integration therefore follows the posterior's geometry:
+1. A sweep of 2000 ranges fits (a, ρ̇) at each ρ by Gauss–Newton. A weak pseudo-observation of ρ̇ with the width of the admissible interval keeps the fit well posed; it positions the band only and does not enter m. The sweep gives the profile log-likelihood ℓ(ρ), the conditional mode ρ̇*(ρ) and its standard deviation s(ρ).
+2. For each class branch, the band ρ̇*(ρ) ± 10 s(ρ) is cut to the branch's closed-form interval, widened by 2% in a. Range intervals are kept where the band is non-empty and ℓ is within 50 nats of its best value. Local maxima of ℓ are refined by bounded scalar optimization, so peaks narrower than the sweep spacing are still found (ℓ is smooth in log space even where the density underflows). Interval edges are bisected.
+3. On each band, m is integrated over (ρ, z), with ρ̇ = lo(ρ) + z (hi(ρ) − lo(ρ)), z ∈ [0, 1] and Jacobian hi − lo. An adaptive quadtree splits a cell while its midpoint and corner-average mass estimates differ by more than 10⁻⁵ of the total. Cell corners lie on an integer lattice, so neighbouring cells share evaluations.
+
+**Check by importance sampling.** In all six dimensions, (ρ, ρ̇) is drawn from the reference and a from N(â, H⁻¹). The target is L(x) 1{admissible(x)}, with the same constant as m. The mean weight then estimates the normalizer without the Laplace step, and the weighted moments check the (ρ, ρ̇) marginal.
