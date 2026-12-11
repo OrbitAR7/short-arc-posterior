@@ -127,7 +127,7 @@ def log_prob_admissible(x, hess, region: Region, site_pos, site_vel, mu: float =
 
 def conditional_fit(lik: Likelihood, rr, att4_init, region: Region, max_iter: int = 40,
                     tol: float = 1e-12) -> ConditionalFit:
-    """Fit the attributable at each (rho, rho_dot) in rr (N, 2), starting from att4_init (4,).
+    """Fit the attributable at each (rho, rho_dot) in rr (N, 2), starting from att4_init (4,) or (N, 4).
 
     Gauss-Newton with step halving when the cost rises. Converged when the step's squared
     Mahalanobis length under H is below tol. Raises ReferencePosteriorError if an admissible point
@@ -135,7 +135,7 @@ def conditional_fit(lik: Likelihood, rr, att4_init, region: Region, max_iter: in
     """
     rr = np.atleast_2d(np.asarray(rr, dtype=float))
     n = rr.shape[0]
-    x = np.concatenate([np.tile(np.asarray(att4_init, float), (n, 1)), rr], axis=1)
+    x = np.concatenate([np.broadcast_to(np.asarray(att4_init, float), (n, 4)), rr], axis=1)
     active = np.ones(n, dtype=bool)
     for _ in range(max_iter):
         idx = np.flatnonzero(active)
@@ -297,8 +297,12 @@ class Frame:
 
 
 def frame_at(lik: Likelihood, region: Region, att4, rho, x_init=None, k_sigma: float = 10.0) -> Frame:
-    """Profile fit at each range and the band [rho_dot* - k sd, rho_dot* + k sd] cut to each class branch."""
+    """Profile fit at each range and the band [rho_dot* - k sd, rho_dot* + k sd] cut to each class branch.
+
+    att4 is one attributable (4,) or one per range (N, 4); the class branches use it.
+    """
     rho = np.asarray(rho, dtype=float)
+    att4 = np.asarray(att4, dtype=float)
     branches = class_branches(att4, lik, region, rho)
     hull_lo = branches[0][0]
     hull_hi = branches[-1][1]
@@ -306,7 +310,7 @@ def frame_at(lik: Likelihood, region: Region, att4, rho, x_init=None, k_sigma: f
     centre = np.where(finite, 0.5 * (hull_lo + hull_hi), 0.0)
     width = np.where(finite, np.maximum(0.5 * (hull_hi - hull_lo), 1e-6), 10.0)
     if x_init is None:
-        x_init = np.concatenate([np.tile(att4, (rho.size, 1)), np.zeros((rho.size, 2))], axis=1)
+        x_init = np.concatenate([np.broadcast_to(att4, (rho.size, 4)), np.zeros((rho.size, 2))], axis=1)
         x_init[:, 5] = centre
     fit = profile_fit(lik, rho, x_init, centre, width)
     mode = fit.x[:, 5]

@@ -97,6 +97,14 @@ The prior is uniform in (α, δ, α̇, δ̇, ρ, ρ̇) on the set of states whos
 
 The class boxes are choices for this study, wide around the truth orbits. They are not taken from a published classification.
 
+**The prior is improper without a declination limit.** At fixed (α, δ, ρ), the map (α̇, δ̇, ρ̇) → v is linear with determinant ρ² cos δ. The volume of admissible states at fixed (α, δ, ρ) is therefore (volume of admissible velocities) / (ρ² cos δ), and its integral over δ diverges at the celestial poles. The posteriors here are proper because the data fix the direction to arcseconds. Drawing from the prior, which simulation-based calibration needs, requires two optional sky limits (`Region.dec_max`, `Region.el_min`):
+- |δ| ≤ 60°;
+- geocentric elevation ≥ 15°: the angle between the line of sight and the plane normal to the site's position vector. Above that plane the line of sight cannot pass through the Earth.
+
+These limits constrain (α, δ) only. On the study cases they do not touch the posterior.
+
+Being flat in these coordinates, the prior favours nearby objects. The density in (α, δ, ρ, v) is proportional to 1/(ρ² cos δ), so under the GTO class prior half of the states lie within 563 km of the site, near perigee. The calibration below therefore mostly tests GTO posteriors of nearby, fast objects.
+
 **Closed form of the energy condition** (Milani et al. 2004). With w = α̇ ∂u/∂α + δ̇ ∂u/∂δ,
 
   2E = (ρ̇ + c₁)² − c₁² + η²ρ² + c₂ρ + c₃ − 2μ/|R + ρu|,
@@ -169,3 +177,27 @@ All samplers take a vectorized log density, so a batch of proposals costs one ca
 - The banana of Haario, Saksman and Tamminen (1999): x ~ N(0, diag(s₁², 1, …)), y₂ = x₂ + b(x₁² − s₁²), with s₁ = 10. The map has unit Jacobian. Mean zero; Var y₁ = s₁², Var y₂ = 1 + 2b²s₁⁴ (since Var x₁² = 2s₁⁴); all covariances zero, because Cov(y₁, y₂) = b E[x₁³] = 0. Here b = 0.03 (Var y₂ = 19) and b = 0.1 (Var y₂ = 201) are this repository's choices.
 - A mixture of two unit Gaussians 10 standard deviations apart, with weights 0.3 and 0.7.
 - Each target has an exact sampler, and the tests check the stated moments and densities against it.
+
+## 10. Samplers on the orbit posterior, and their calibration
+
+**Target** (`posterior.py`). π(x) ∝ L(x) 1{x admissible}, flat in x. This is the target the reference posterior integrates, with the attributable kept as a sampled variable instead of being integrated by the Laplace step. The likelihood is evaluated only inside the region. Parallel tempering tempers the likelihood only, so every temperature stays inside the region. The samplers work in u = (x − c)/s, with c and s taken from the starting points:
+- for the attributable, s comes from its conditional covariance;
+- for ρ and ρ̇, s is the spread of the starts.
+
+**Starting points** use no information from the reference posterior.
+1. A profile fit on 400 ranges gives the range-rate ridge ρ̇*(ρ), its conditional sd s(ρ) and the profile log-likelihood ℓ(ρ). The band ρ̇* ± 3s is cut to each class branch (as in §8).
+2. The sweep runs twice. The second pass places the branches with the attributable fitted at each range. For nearby, fast objects the quadratic attributable is off by degrees: a GTO object near perigee 400 km away can cross more than a radian of sky in 120 s.
+3. Grid cells are drawn with probability ∝ exp(0.1 (ℓ − max ℓ)) × band width. ρ is jittered within the cell, ρ̇ is drawn uniformly in the band, and the attributable is fitted there and perturbed by its conditional covariance. Inadmissible points are redrawn.
+
+With the tempering, the starts are wider than the posterior where the data set its width. On the three study cases the class region confines the range, so the starts cover about the same stretch of ridge as the posterior.
+
+**Comparison with the reference.** The draws' ρ and ρ̇ are binned at the reference deciles. In each bin, the sampler's fraction minus the reference probability is divided by the Monte Carlo standard error of that fraction. The MCSE comes from the ESS of the indicator chain. The mean and variance are compared the same way. All 24 z-scores must be below 4.
+
+**Simulation-based calibration** (Talts et al. 2018; `calibration.py`, `scripts/calibrate_samplers.py`).
+- Each replicate draws x̃ exactly from the class prior with the sky limits of §6 and simulates one tracklet of 10 angles at 1″: 20 s for LEO, 120 s for GTO and GEO. It runs the sampler from scratch on that posterior and records, for each coordinate, the rank of x̃ among 99 draws spread evenly through the run. Right ascension is compared on the circle.
+- If the sampler is exact, each rank is uniform on {0, …, 99}. Ranks are pooled into 10 bins and tested by χ² with 9 degrees of freedom. A sampler passes for a class when all six p-values exceed 0.01/6 (Bonferroni over the coordinates) and no replicate failed.
+- Exact prior draws use rejection. Since the prior density in (α, δ, ρ, v) is proportional to 1/(ρ² cos δ):
+  - proposals are uniform in α ∈ [0, 2π), |δ| ≤ δ_max and ρ ∈ [r_min − |R|, r_max + |R|];
+  - v is uniform in the speed shell [v_lo, v_hi], from vis-viva at the extreme radius and semi-major axis;
+  - a proposal is accepted with probability ρ_lo² cos δ_max / (ρ² cos δ), if admissible.
+  - A test compares these draws with brute-force rejection from a box in x.

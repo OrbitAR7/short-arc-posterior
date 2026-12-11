@@ -18,7 +18,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 
 # Study scripts, in the order they run. Each writes its own files under results/.
-STEPS: list[list[str]] = []
+STEPS: list[list[str]] = [
+    ["scripts/calibrate_samplers.py"],
+]
 
 
 def main(argv=None) -> int:

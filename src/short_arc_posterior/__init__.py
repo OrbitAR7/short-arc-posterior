@@ -40,6 +40,10 @@ diagnostics
     Rank-normalized R-hat, bulk and tail effective sample size, Monte Carlo errors.
 targets
     Test densities with known moments and exact samplers.
+posterior
+    The orbit posterior as a sampler target, starting points, and comparison with the reference.
+calibration
+    Exact prior draws and simulation-based calibration of the samplers.
 """
 
 __version__ = "0.1.0"

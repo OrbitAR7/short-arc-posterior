@@ -4,9 +4,18 @@ Units: km, s, rad. The prior on the state x = (alpha, delta, alpha_dot, delta_do
 at the reference epoch is uniform on the set of states whose two-body orbit is
 bound, has perigee radius at least rp_min, and has semi-major axis and eccentricity
 inside the class bounds (Milani et al. 2004 for the energy condition; Tommei, Milani
-and Rossi 2007 for Earth-orbiting objects). The attributable directions are not bounded
-by the prior: the observations confine them far inside any reasonable box, so a flat
+and Rossi 2007 for Earth-orbiting objects). By default the attributable directions are not
+bounded by the prior: the observations confine them far inside any reasonable box, so a flat
 prior on them only adds a constant.
+
+Without a limit on declination this prior is improper. At fixed (alpha, delta, rho) the map
+(alpha_dot, delta_dot, rho_dot) -> v has determinant rho^2 cos(delta), so the volume of bound
+states grows as 1 / cos(delta) and its integral over delta diverges at the celestial poles.
+The posterior is still proper, because the data fix the direction. Drawing from the prior,
+as simulation-based calibration must, needs the optional sky limits: |delta| <= dec_max and a
+geocentric elevation of at least el_min, the angle between the line of sight and the plane
+normal to the site's position vector. Above that plane the line of sight cannot pass through
+the Earth.
 
 Closed form of the energy condition (Milani et al. 2004). With line of sight u,
 w = alpha_dot du/dalpha + delta_dot du/ddelta and site state (R, R_dot) at the epoch,
@@ -39,6 +48,8 @@ class Region:
     rp_min : minimum perigee radius, km.
     a_min, a_max : semi-major axis bounds, km.
     e_min, e_max : eccentricity bounds.
+    dec_max : optional bound on |declination|, rad.
+    el_min : optional minimum geocentric elevation of the line of sight, rad.
     """
 
     rp_min: float = R_EARTH + 100.0
@@ -46,13 +57,33 @@ class Region:
     a_max: float = 1.5 * R_GEO
     e_min: float = 0.0
     e_max: float = 1.0
+    dec_max: float | None = None
+    el_min: float | None = None
+
+    @property
+    def proper(self) -> bool:
+        """Whether the prior integrates to a finite volume (needs the declination limit)."""
+        return self.dec_max is not None and self.dec_max < 0.5 * np.pi
 
     def contains(self, x, site_pos, site_vel) -> np.ndarray:
         """True where states x (..., 6) satisfy every constraint."""
+        x = np.asarray(x, dtype=float)
         r, v = attributable_to_cartesian(x, site_pos, site_vel)
         a, e, rp = orbit_size_shape(r, v)
-        return ((a > 0.0) & (rp >= self.rp_min) & (a >= self.a_min) & (a <= self.a_max)
-                & (e >= self.e_min) & (e <= self.e_max))
+        ok = ((a > 0.0) & (rp >= self.rp_min) & (a >= self.a_min) & (a <= self.a_max)
+              & (e >= self.e_min) & (e <= self.e_max))
+        if self.dec_max is not None:
+            ok &= np.abs(x[..., 1]) <= self.dec_max
+        if self.el_min is not None:
+            ok &= sky_elevation(x[..., 0], x[..., 1], site_pos) >= self.el_min
+        return ok
+
+
+def sky_elevation(alpha, delta, site_pos) -> np.ndarray:
+    """Geocentric elevation (rad) of the line of sight (alpha, delta) seen from site_pos."""
+    u = _los_basis(alpha, delta)[0]
+    up = np.asarray(site_pos, float) / np.linalg.norm(site_pos)
+    return np.arcsin(np.clip(u @ up, -1.0, 1.0))
 
 
 def orbit_size_shape(r, v, mu: float = MU_EARTH):

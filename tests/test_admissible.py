@@ -52,3 +52,28 @@ def test_truths_lie_in_their_own_class_only(name):
         assert bool(region.contains(att, rs, vs)) == (cls in (name, "any"))
     lo, hi, _, _ = bounding_box(att[:4], rs, vs, CLASSES[name])
     assert lo < att[4] < hi
+
+
+def test_sky_limits():
+    from dataclasses import replace
+
+    from short_arc_posterior.admissible import sky_elevation
+    from short_arc_posterior.constants import DEG
+
+    rs, vs = GENERIC_SITE.state(0.0)
+    up = rs / np.linalg.norm(rs)
+    zen_alpha = np.arctan2(up[1], up[0])
+    zen_delta = np.arcsin(up[2])
+    assert sky_elevation(zen_alpha, zen_delta, rs) == pytest.approx(0.5 * np.pi, abs=1e-12)
+    assert sky_elevation(zen_alpha + np.pi, -zen_delta, rs) == pytest.approx(-0.5 * np.pi, abs=1e-12)
+
+    r, v = TRUTHS["geo"].state()
+    x = cartesian_to_attributable(r, v, rs, vs)
+    base = CLASSES["geo"]
+    assert base.contains(x, rs, vs) and not base.proper
+    el = sky_elevation(x[0], x[1], rs)
+    assert replace(base, el_min=el - 1e-6).contains(x, rs, vs)
+    assert not replace(base, el_min=el + 1e-6).contains(x, rs, vs)
+    assert replace(base, dec_max=abs(x[1]) + 1e-9).contains(x, rs, vs)
+    assert not replace(base, dec_max=abs(x[1]) - 1e-9).contains(x, rs, vs)
+    assert replace(base, dec_max=60.0 * DEG).proper
