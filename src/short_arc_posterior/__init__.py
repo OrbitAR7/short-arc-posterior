@@ -33,6 +33,13 @@ admissible
     The admissible region, its closed-form energy condition, and the orbit-class priors.
 reference
     Reference posterior on (range, range rate) and its importance-sampling check.
+samplers
+    Delayed-rejection adaptive Metropolis, the affine-invariant ensemble sampler and
+    parallel tempering.
+diagnostics
+    Rank-normalized R-hat, bulk and tail effective sample size, Monte Carlo errors.
+targets
+    Test densities with known moments and exact samplers.
 """
 
 __version__ = "0.1.0"

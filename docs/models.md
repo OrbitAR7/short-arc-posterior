@@ -131,3 +131,41 @@ The integration therefore follows the posterior's geometry:
 3. On each band, m is integrated over (ρ, z), with ρ̇ = lo(ρ) + z (hi(ρ) − lo(ρ)), z ∈ [0, 1] and Jacobian hi − lo. An adaptive quadtree splits a cell while its midpoint and corner-average mass estimates differ by more than 10⁻⁵ of the total. Cell corners lie on an integer lattice, so neighbouring cells share evaluations.
 
 **Check by importance sampling.** In all six dimensions, (ρ, ρ̇) is drawn from the reference and a from N(â, H⁻¹). The target is L(x) 1{admissible(x)}, with the same constant as m. The mean weight then estimates the normalizer without the Laplace step, and the weighted moments check the (ρ, ρ̇) marginal.
+
+## 9. Samplers and diagnostics
+
+All samplers take a vectorized log density, so a batch of proposals costs one call (`samplers.py`). A proposal outside the support (log density −∞) is rejected. NaN or +∞ from the density, or a starting point outside the support, raises an error. Adaptation runs only during warmup. The kept draws therefore come from a fixed Markov kernel, so standard MCMC theory applies to them without the conditions that continual adaptation needs.
+
+**Delayed-rejection adaptive Metropolis** (Haario et al. 2006). Several independent chains, each with its own proposal.
+- Stage one proposes y₁ ~ N(x, C₁), with C₁ = s_d (C + ε diag C₀), s_d = 2.4²/d, ε = 10⁻⁶. C₀ is the user's guess of the target covariance, and C is the chain's running covariance.
+- When stage one rejects, stage two proposes y₂ ~ N(x, γ² C₁) with γ = 0.2, accepted with probability
+
+  α₂ = min{1, π(y₂) q₁(y₂, y₁) [1 − α₁(y₂, y₁)] / (π(x) q₁(x, y₁) [1 − α₁(x, y₁)])}
+
+  (Mira 2001; the second-stage proposal is symmetric, so it cancels).
+- Deviations from Haario et al. are this repository's choices:
+  - The regularization ε diag C₀ replaces ε I, so that it is invariant to the units of each coordinate.
+  - Warmup has two windows. The second restarts the covariance estimate at half warmup, so the transient from the starting point is forgotten. Each window waits for t₀ = max(2d, warmup/20) states before its estimate replaces the proposal.
+  - γ = 0.2 is a choice, not taken from the paper.
+
+**Affine-invariant ensemble sampler** (Goodman and Weare 2010).
+- The stretch move with a = 2: Y = X_j + z (X_k − X_j), z ~ g(z) ∝ z^{−1/2} on [1/a, a], drawn by inversion as z = ((a − 1)u + 1)²/a. It is accepted with probability min{1, z^{d−1} π(Y)/π(X_k)}.
+- Each iteration splits the walkers at random into two halves. Each half moves with partners from the other half, so a half is one batch of evaluations (Foreman-Mackey et al. 2013).
+- At least 2d walkers are required, and they must span all d dimensions.
+
+**Parallel tempering** (Geyer 1991; Earl and Deem 2005) over DRAM.
+- Targets p(x) L(x)^β for 1 = β₀ > … > β_{K−1} > 0, evenly spaced in log β. Only the likelihood is tempered when the prior is given separately, so every temperature stays inside the prior's support. The likelihood is evaluated only where the prior is finite.
+- Each temperature adapts its own proposal. After every local move, neighbours (k, k+1) swap with probability min{1, exp[(β_k − β_{k+1})(log L_{k+1} − log L_k)]}. Even pairs are tried on even iterations and odd pairs on odd ones, the deterministic even-odd order of Syed et al. (2022).
+- The log likelihood at every temperature is kept, for later use in evidence estimates.
+
+**Diagnostics** (`diagnostics.py`), after Vehtari et al. (2021).
+- R-hat is the larger of the rank-normalized split R-hat and the same computed on |x − median|. The folded value catches chains that agree in location but not in scale.
+- Bulk ESS is the ESS of the rank-normalized split chains, and tail ESS the smaller ESS of the 5% and 95% quantile indicators.
+- The ESS uses the multi-chain autocorrelation, Geyer's initial positive and monotone sequences, and the capping at S log₁₀ S, as in the Stan implementation the paper describes. The MCSE of a mean uses the ESS of the split chains without rank normalization.
+- Walkers of the ensemble sampler are treated as chains. They are not independent, which makes their R-hat run slightly high for a given run length.
+
+**Test targets** (`targets.py`).
+- A 6-D Gaussian with standard deviations from 0.01 to 100 and correlations up to 0.95.
+- The banana of Haario, Saksman and Tamminen (1999): x ~ N(0, diag(s₁², 1, …)), y₂ = x₂ + b(x₁² − s₁²), with s₁ = 10. The map has unit Jacobian. Mean zero; Var y₁ = s₁², Var y₂ = 1 + 2b²s₁⁴ (since Var x₁² = 2s₁⁴); all covariances zero, because Cov(y₁, y₂) = b E[x₁³] = 0. Here b = 0.03 (Var y₂ = 19) and b = 0.1 (Var y₂ = 201) are this repository's choices.
+- A mixture of two unit Gaussians 10 standard deviations apart, with weights 0.3 and 0.7.
+- Each target has an exact sampler, and the tests check the stated moments and densities against it.

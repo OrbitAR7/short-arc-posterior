@@ -12,7 +12,7 @@ def test_known_directions():
 
 
 def test_partials_match_finite_differences(rng):
-    # Tolerance 1e-7 relative: the brief's figure for measurement partials.
+    # Tolerance 1e-7 relative, the same as for the other analytic partials.
     for _ in range(50):
         rho = rng.normal(size=3) * rng.uniform(500.0, 40_000.0)
         analytic = radec_partials(rho)
