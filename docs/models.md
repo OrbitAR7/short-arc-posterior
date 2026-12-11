@@ -138,6 +138,8 @@ The integration therefore follows the posterior's geometry:
 2. For each class branch, the band ρ̇*(ρ) ± 10 s(ρ) is cut to the branch's closed-form interval, widened by 2% in a. Range intervals are kept where the band is non-empty and ℓ is within 50 nats of its best value. Local maxima of ℓ are refined by bounded scalar optimization, so peaks narrower than the sweep spacing are still found (ℓ is smooth in log space even where the density underflows). Interval edges are bisected.
 3. On each band, m is integrated over (ρ, z), with ρ̇ = lo(ρ) + z (hi(ρ) − lo(ρ)), z ∈ [0, 1] and Jacobian hi − lo. An adaptive quadtree splits a cell while its midpoint and corner-average mass estimates differ by more than 10⁻⁵ of the total. Cell corners lie on an integer lattice, so neighbouring cells share evaluations.
 
+**Starting attributable.** The class branches and the screen on a both use one attributable. On long arcs of nearby objects the quadratic attributable can be off by degrees. The reference therefore first replaces it with the attributable fitted at the best point of a 200-range profile sweep (`refine_attributable_at_profile`). Without this, a 300 s LEO tracklet screened out every grid point.
+
 **Check by importance sampling.** In all six dimensions, (ρ, ρ̇) is drawn from the reference and a from N(â, H⁻¹). The target is L(x) 1{admissible(x)}, with the same constant as m. The mean weight then estimates the normalizer without the Laplace step, and the weighted moments check the (ρ, ρ̇) marginal.
 
 ## 9. Samplers and diagnostics
@@ -201,3 +203,33 @@ With the tempering, the starts are wider than the posterior where the data set i
   - v is uniform in the speed shell [v_lo, v_hi], from vis-viva at the extreme radius and semi-major axis;
   - a proposal is accepted with probability ρ_lo² cos δ_max / (ρ² cos δ), if admissible.
   - A test compares these draws with brute-force rejection from a box in x.
+
+## 11. Approximations
+
+All are compared with the reference through their (ρ, ρ̇) marginals (`approximations.py`).
+
+**Batch least squares and the Laplace approximation.**
+- Levenberg–Marquardt on the whitened residuals, in attributable coordinates, with damping relative to diag(JᵀJ). It starts from the best point of a profile sweep over the region's box. A fit that does not converge is reported as such, not raised.
+- The maximum-likelihood state does not depend on the coordinates. What does is the set in which the uncertainty is taken to be Gaussian: N(q̂, (J_qᵀJ_q)⁻¹), with J_q = J_x ∂x/∂q, in attributable, Cartesian or equinoctial q. The prior is ignored, as in ordinary batch orbit determination, so on short arcs the fit can lie outside the region. An unbound fit has no equinoctial elements, and then that approximation does not exist.
+- Numerics. The variances span about 16 orders of magnitude (km² in range, rad² in angles), and in equinoctial elements the covariance's condition number reaches 10²⁰, beyond double precision.
+  - The Gaussian is therefore kept as a factor, L_q = (∂q/∂x) L_x, with L_x L_xᵀ = H⁻¹ obtained from the Cholesky factor of D⁻¹HD⁻¹, D = diag(H)^½.
+  - Forming the covariance or factoring it directly lost the small directions. A test that shrinks the Gaussian by 10⁻⁵ came out 4% (attributable) and 11% (equinoctial) off in the angle-rate spreads.
+  - With the factor, the shrunk Gaussians agree with N(x̂, H⁻¹) in every coordinate set to within 3%.
+- At full size the equinoctial Gaussian is not a numerical artifact but a strongly non-Gaussian density in x. On a 20 s LEO tracklet it spreads the declination to 0.13 rad, against 2 × 10⁻⁶ rad in the other two sets.
+  - The angles stay tight only through cancellation between large element changes, and the curvature of the map undoes it.
+  - The excess vanishes as the Gaussian is shrunk (ratios 4.9, 1.10, 1.00, 1.00 at scales 10⁻³ to 10⁻⁶), as a second-order effect should.
+
+**Admissible-region Gaussian mixture** (after DeMars and Jah 2013).
+- The approximation is a uniform density on the admissible (ρ, ρ̇) set at a fixed attributable (the one from the profile sweep).
+- The set's extent is found on a 400 × 400 scan of the region's box. A 40 × 40 lattice of cells then covers the extent, and is scanned 10 times finer to find the admissible fraction of each cell.
+- Each cell with admissible area gets a component at its centre, with standard deviations half the cell size; the ripple of such a lattice is about 1%. Its weight is proportional to the admissible area. Its attributable part is the conditional fit at the centre, with covariance H⁻¹ and independent of (ρ, ρ̇).
+- A later tracklet updates each component by Gauss–Newton on the MAP objective ½|e|² + ½(x − m)ᵀP⁻¹(x − m). The posterior covariance is (JᵀJ + P⁻¹)⁻¹, and the weight is multiplied by the Laplace evidence. Both are exact for a linear model, and the test checks them against the Kalman update.
+
+**Importance sampling from the region.**
+- (ρ, ρ̇) is drawn uniformly over the region's box, then the attributable from N(â, H⁻¹) of its conditional fit. The target is L(x) 1{admissible}.
+- Draws that fail the closed-form screen on a (class bounds widened by 2%, at the starting attributable) get weight zero without a fit, the same cut the reference makes.
+
+**KL divergence on a grid.** KL(reference ‖ approximation) between histograms on a 60 × 60 grid over the reference mean ± 6 sd.
+- Reference masses use 4 × 4 points per cell. Approximation masses are the fraction of its draws in each bin.
+- Draws without a state, or off the grid, count in the total but in no bin. Every bin gets half a pseudo-draw, so the result is at most about log(2N).
+- Binning can only lower a KL divergence. Monte Carlo noise adds a floor, measured by applying the same estimator to the reference's own exact draws: about 0.005–0.01 for 400,000 draws. Results are quoted with that floor.

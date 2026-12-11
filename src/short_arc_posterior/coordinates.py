@@ -244,3 +244,105 @@ def equinoctial_log_det(elements, mu: float = MU_EARTH) -> float:
     """log |det d(r, v)/d(a, h, k, p, q, lambda)| = log(2 mu^1.5 sqrt(a)) - 2 log(1 + p^2 + q^2)."""
     a, _, _, p, q, _ = np.asarray(elements, dtype=float)
     return float(np.log(2.0) + 1.5 * np.log(mu) + 0.5 * np.log(a) - 2.0 * np.log1p(p * p + q * q))
+
+
+# ---------------------------------------------------------------------------------------------
+# Batched conversions (for samples)
+# ---------------------------------------------------------------------------------------------
+
+
+def cartesian_to_attributable_batch(r, v, site_pos, site_vel) -> np.ndarray:
+    """Vectorized `cartesian_to_attributable`; r, v: (N, 3) -> (N, 6)."""
+    rho_vec = np.asarray(r, float) - np.asarray(site_pos, float)
+    w = np.asarray(v, float) - np.asarray(site_vel, float)
+    rho = np.linalg.norm(rho_vec, axis=1)
+    al = np.mod(np.arctan2(rho_vec[:, 1], rho_vec[:, 0]), 2.0 * np.pi)
+    de = np.arctan2(rho_vec[:, 2], np.hypot(rho_vec[:, 0], rho_vec[:, 1]))
+    u, u_a, u_d, *_ = _los_basis(al, de)
+    rhod = np.sum(u * w, axis=1)
+    ald = np.sum(u_a * w, axis=1) / (rho * np.cos(de) ** 2)
+    ded = np.sum(u_d * w, axis=1) / rho
+    return np.column_stack([al, de, ald, ded, rho, rhod])
+
+
+def cartesian_to_equinoctial_batch(r, v, mu: float = MU_EARTH) -> np.ndarray:
+    """Vectorized `cartesian_to_equinoctial`; r, v: (N, 3) -> (N, 6).
+
+    Rows for unbound or retrograde-equatorial states are NaN instead of raising.
+    """
+    r = np.asarray(r, float)
+    v = np.asarray(v, float)
+    rn = np.linalg.norm(r, axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        a = 1.0 / (2.0 / rn - np.sum(v * v, axis=1) / mu)
+        w = np.cross(r, v)
+        w = w / np.linalg.norm(w, axis=1, keepdims=True)
+        bad = (a <= 0.0) | (w[:, 2] <= -1.0 + 1e-12)
+        p = w[:, 0] / (1.0 + w[:, 2])
+        q = -w[:, 1] / (1.0 + w[:, 2])
+        s = 1.0 + p * p + q * q
+        f_hat = np.column_stack([1.0 - p * p + q * q, 2.0 * p * q, -2.0 * p]) / s[:, None]
+        g_hat = np.column_stack([2.0 * p * q, 1.0 + p * p - q * q, 2.0 * q]) / s[:, None]
+        e_vec = np.cross(v, np.cross(r, v)) / mu - r / rn[:, None]
+        k = np.sum(e_vec * f_hat, axis=1)
+        h = np.sum(e_vec * g_hat, axis=1)
+        x = np.sum(r * f_hat, axis=1)
+        y = np.sum(r * g_hat, axis=1)
+        beta = np.sqrt(1.0 - h * h - k * k)
+        b = 1.0 / (1.0 + beta)
+        cos_f = k + ((1.0 - k * k * b) * x - h * k * b * y) / (a * beta)
+        sin_f = h + ((1.0 - h * h * b) * y - h * k * b * x) / (a * beta)
+        big_f = np.arctan2(sin_f, cos_f)
+        lam = np.mod(big_f + h * cos_f - k * sin_f, 2.0 * np.pi)
+    out = np.column_stack([a, h, k, p, q, lam])
+    out[bad] = np.nan
+    return out
+
+
+def equinoctial_to_cartesian_batch(elements, mu: float = MU_EARTH, tol: float = 1e-14,
+                                   max_iter: int = 100) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized `equinoctial_to_cartesian`; elements (N, 6) -> r, v (N, 3).
+
+    Rows with a <= 0 or h^2 + k^2 >= 1 (no bound orbit) are NaN. Raises RuntimeError if the
+    eccentric longitude does not converge for a valid row.
+    """
+    el = np.asarray(elements, float)
+    a, h, k, p, q, lam = el.T
+    bad = ~((a > 0.0) & (h * h + k * k < 1.0))
+    a = np.where(bad, 1.0, a)
+    h = np.where(bad, 0.0, h)
+    k = np.where(bad, 0.0, k)
+    # g(F) = F + h cos F - k sin F - lambda increases monotonically (g' >= 1 - e > 0), and the root
+    # lies in [lambda - e, lambda + e]; Newton steps that leave the bracket are replaced by bisection.
+    ecc = np.sqrt(h * h + k * k)
+    lo, hi = lam - ecc - 1e-12, lam + ecc + 1e-12
+    big_f = lam.copy()
+    for _ in range(max_iter):
+        g = big_f + h * np.cos(big_f) - k * np.sin(big_f) - lam
+        lo = np.where(g < 0.0, big_f, lo)
+        hi = np.where(g > 0.0, big_f, hi)
+        new = big_f - g / (1.0 - h * np.sin(big_f) - k * np.cos(big_f))
+        new = np.where((new > lo) & (new < hi), new, 0.5 * (lo + hi))
+        step = new - big_f
+        big_f = new
+        if np.all(np.abs(step) < tol * np.maximum(1.0, np.abs(big_f))):
+            break
+    else:
+        raise RuntimeError("equinoctial Kepler equation did not converge")
+    cf, sf = np.cos(big_f), np.sin(big_f)
+    beta = np.sqrt(1.0 - h * h - k * k)
+    b = 1.0 / (1.0 + beta)
+    n = np.sqrt(mu / a ** 3)
+    rn = a * (1.0 - k * cf - h * sf)
+    x = a * ((1.0 - h * h * b) * cf + h * k * b * sf - k)
+    y = a * ((1.0 - k * k * b) * sf + h * k * b * cf - h)
+    xd = a * a * n / rn * (h * k * b * cf - (1.0 - h * h * b) * sf)
+    yd = a * a * n / rn * ((1.0 - k * k * b) * cf - h * k * b * sf)
+    s = 1.0 + p * p + q * q
+    f_hat = np.column_stack([1.0 - p * p + q * q, 2.0 * p * q, -2.0 * p]) / s[:, None]
+    g_hat = np.column_stack([2.0 * p * q, 1.0 + p * p - q * q, 2.0 * q]) / s[:, None]
+    r = x[:, None] * f_hat + y[:, None] * g_hat
+    v = xd[:, None] * f_hat + yd[:, None] * g_hat
+    r[bad] = np.nan
+    v[bad] = np.nan
+    return r, v

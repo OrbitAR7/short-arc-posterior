@@ -580,9 +580,22 @@ def _quadtree(log_f, box, n0: int, tol: float, max_level: int, max_cells: int):
     return lo, hi, mid, shift, info
 
 
+def refine_attributable_at_profile(lik: Likelihood, region: Region, att4, rho_range, n: int = 200) -> np.ndarray:
+    """The attributable fitted at the range with the highest profile likelihood on n ranges.
+
+    Returns att4 unchanged if the profile fit fails everywhere.
+    """
+    rho = np.linspace(rho_range[0], rho_range[1], n)
+    fr = frame_at(lik, region, np.asarray(att4, float), rho)
+    ok = np.isfinite(fr.log_lik)
+    if not np.any(ok):
+        return np.asarray(att4, float)
+    return fr.x[np.flatnonzero(ok)[np.argmax(fr.log_lik[ok])], :4].copy()
+
+
 def build_reference(lik: Likelihood, region: Region, att4_init, rho_range, n0: int = 64, tol: float = 1e-5,
                     max_level: int = 12, max_cells: int = 400_000, batch: int = 20_000,
-                    n_sweep: int = 2000) -> ReferencePosterior:
+                    n_sweep: int = 2000, refine_attributable: bool = True) -> ReferencePosterior:
     """Reference posterior on (rho, rho_dot).
 
     1. Find the (branch, range interval) pairs where the class branch's band is non-empty and the
@@ -591,8 +604,15 @@ def build_reference(lik: Likelihood, region: Region, att4_init, rho_range, n0: i
        branch's closed-form range-rate interval (`make_band`).
     3. Integrate m(rho, rho_dot) over each band on an adaptive quadtree in (rho, z), z in [0, 1],
        with the Jacobian d rho_dot / d z = band width.
+
+    With refine_attributable, the starting attributable is first replaced by the one fitted at
+    the best point of a profile sweep (`refine_attributable_at_profile`). It places the class
+    branches and screens points, and on long arcs the polynomial attributable is too far off for
+    either.
     """
     att4_init = np.asarray(att4_init, dtype=float)
+    if refine_attributable:
+        att4_init = refine_attributable_at_profile(lik, region, att4_init, rho_range)
     intervals = find_intervals(lik, region, att4_init, rho_range[0], rho_range[1], n_sweep=n_sweep)
     counter = {"evals": 0}
     parts = []

@@ -25,7 +25,7 @@ from scipy import stats
 
 from .admissible import Region
 from .constants import MU_EARTH
-from .coordinates import _los_basis
+from .coordinates import _los_basis, cartesian_to_attributable_batch
 from .measurement import wrap_pi
 
 __all__ = ["prior_bounds", "sample_prior", "cartesian_to_attributable_batch", "ranks",
@@ -58,20 +58,6 @@ def prior_bounds(region: Region, site_pos, mu: float = MU_EARTH) -> PriorBounds:
     v_hi = np.sqrt(mu * (2.0 / r_min - 1.0 / region.a_max))
     v2_lo = mu * (2.0 / r_max - 1.0 / region.a_min) if region.a_min > 0 else 0.0
     return PriorBounds(rho_lo, r_max + rs, np.sqrt(max(v2_lo, 0.0)), float(v_hi))
-
-
-def cartesian_to_attributable_batch(r, v, site_pos, site_vel) -> np.ndarray:
-    """Vectorized inverse of `coordinates.attributable_to_cartesian`; r, v: (N, 3) -> (N, 6)."""
-    rho_vec = np.asarray(r, float) - np.asarray(site_pos, float)
-    w = np.asarray(v, float) - np.asarray(site_vel, float)
-    rho = np.linalg.norm(rho_vec, axis=1)
-    al = np.mod(np.arctan2(rho_vec[:, 1], rho_vec[:, 0]), 2.0 * np.pi)
-    de = np.arctan2(rho_vec[:, 2], np.hypot(rho_vec[:, 0], rho_vec[:, 1]))
-    u, u_a, u_d, *_ = _los_basis(al, de)
-    rhod = np.sum(u * w, axis=1)
-    ald = np.sum(u_a * w, axis=1) / (rho * np.cos(de) ** 2)
-    ded = np.sum(u_d * w, axis=1) / rho
-    return np.column_stack([al, de, ald, ded, rho, rhod])
 
 
 def sample_prior(region: Region, site_pos, site_vel, n: int, rng: np.random.Generator,

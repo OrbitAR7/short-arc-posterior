@@ -44,6 +44,9 @@ posterior
     The orbit posterior as a sampler target, starting points, and comparison with the reference.
 calibration
     Exact prior draws and simulation-based calibration of the samplers.
+approximations
+    Batch least squares with Laplace approximations in three coordinate sets, the
+    admissible-region Gaussian mixture, importance sampling from the region, and KL on a grid.
 """
 
 __version__ = "0.1.0"
