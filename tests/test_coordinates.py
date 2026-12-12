@@ -95,3 +95,18 @@ def test_attributable_functions_accept_batches():
         assert np.allclose(r[k], rk, rtol=1e-15) and np.allclose(v[k], vk, rtol=1e-15)
         assert np.allclose(jac[k], co.attributable_jacobian(att), rtol=1e-15, atol=0)
         assert ld[k] == co.attributable_log_det(att)
+
+
+def test_equinoctial_single_near_parabolic_and_jacobian():
+    """The single-state conversion (used by the complex-step Jacobian) converges up to e = 0.9999."""
+    from short_arc_posterior.coordinates import (cartesian_to_equinoctial, equinoctial_jacobian,
+                                                 equinoctial_to_cartesian)
+
+    for e, om, lam in [(0.9999, 0.3, 0.05), (0.999, 2.0, 6.2), (0.95, -1.0, 3.1)]:
+        el = np.array([20_000.0, e * np.sin(om), e * np.cos(om), 0.2, -0.1, lam])
+        r, v = equinoctial_to_cartesian(el)
+        back = cartesian_to_equinoctial(r, v)
+        d = back - el
+        d[5] = (d[5] + np.pi) % (2 * np.pi) - np.pi
+        assert np.max(np.abs(d[1:])) < 1e-8 and abs(d[0] / el[0]) < 1e-8
+        assert np.all(np.isfinite(equinoctial_jacobian(el)))

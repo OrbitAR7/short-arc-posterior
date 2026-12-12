@@ -49,6 +49,11 @@ from .likelihood import Likelihood
 LOG_2PI = np.log(2.0 * np.pi)
 
 
+#: Version of the reference construction. Change it whenever a change to this module alters the
+#: reference posterior it builds; the study scripts' cache of references is keyed on it.
+REFERENCE_VERSION = "2026-12-12"
+
+
 class ReferencePosteriorError(RuntimeError):
     """Raised when the reference posterior cannot be computed reliably."""
 
@@ -137,28 +142,39 @@ def conditional_fit(lik: Likelihood, rr, att4_init, region: Region, max_iter: in
     n = rr.shape[0]
     x = np.concatenate([np.broadcast_to(np.asarray(att4_init, float), (n, 4)), rr], axis=1)
     active = np.ones(n, dtype=bool)
+    failed = np.zeros(n, dtype=bool)
     for _ in range(max_iter):
-        idx = np.flatnonzero(active)
+        idx = np.flatnonzero(active & ~failed)
         if idx.size == 0:
             break
         e, jac = lik.residuals_and_jacobian(x[idx])
         j4 = jac[..., :4]
         h = np.einsum("nki,nkj->nij", j4, j4)
         g = np.einsum("nki,nk->ni", j4, e)
-        step = -np.linalg.solve(h, g[..., None])[..., 0]
+        with np.errstate(invalid="ignore"):
+            step = -np.linalg.solve(h, g[..., None])[..., 0]
+        bad = ~np.all(np.isfinite(step), axis=1)
+        if np.any(bad):
+            # A singular or non-finite normal matrix: stop iterating these points; they stay
+            # active, so an admissible one raises below and an inadmissible one gets zero mass.
+            failed[idx[bad]] = True
+            step[bad] = 0.0
         cost = 0.5 * np.einsum("nk,nk->n", e, e)
         lam = np.ones(idx.size)
         for _ in range(30):
             trial = x[idx].copy()
             trial[:, :4] += lam[:, None] * step
             et = lik.residuals(trial)
-            worse = 0.5 * np.einsum("nk,nk->n", et, et) > cost * (1.0 + 1e-12) + 1e-12
+            with np.errstate(invalid="ignore"):
+                worse = ~(0.5 * np.einsum("nk,nk->n", et, et) <= cost * (1.0 + 1e-12) + 1e-12)
             if not np.any(worse):
                 break
             lam = np.where(worse, 0.5 * lam, lam)
+        lam = np.where(worse, 0.0, lam)   # no step that lowers the cost was found: stay put
         x[idx, :4] += lam[:, None] * step
-        dm = lam ** 2 * np.einsum("ni,nij,nj->n", step, h, step)
-        active[idx[dm < tol]] = False
+        with np.errstate(invalid="ignore"):
+            dm = lam ** 2 * np.einsum("ni,nij,nj->n", step, h, step)
+        active[idx[(dm < tol) & ~bad]] = False
     e, jac = lik.residuals_and_jacobian(x)
     j4 = jac[..., :4]
     h = np.einsum("nki,nkj->nij", j4, j4)
@@ -210,6 +226,7 @@ def profile_fit(lik: Likelihood, rho, x0, rd_center, rd_width, max_iter: int = 8
     x[:, 4] = rho
     cols = [0, 1, 2, 3, 5]
     active = np.ones(n, dtype=bool)
+    failed = np.zeros(n, dtype=bool)
 
     def cost_of(xx, idx):
         e = lik.residuals(xx)
@@ -217,7 +234,7 @@ def profile_fit(lik: Likelihood, rho, x0, rd_center, rd_width, max_iter: int = 8
         return 0.5 * (np.einsum("nk,nk->n", e, e) + prior ** 2)
 
     for _ in range(max_iter):
-        idx = np.flatnonzero(active)
+        idx = np.flatnonzero(active & ~failed)
         if idx.size == 0:
             break
         e, jac = lik.residuals_and_jacobian(x[idx])
@@ -230,7 +247,12 @@ def profile_fit(lik: Likelihood, rho, x0, rd_center, rd_width, max_iter: int = 8
         # relative (Marquardt-scaled) damping: guards against a singular H without biasing any
         # direction, whatever the very different scales of the five parameters
         hd = h + 1e-12 * np.einsum("nii->ni", h)[:, :, None] * np.eye(5)
-        step = -np.linalg.solve(hd, g[..., None])[..., 0]
+        with np.errstate(invalid="ignore"):
+            step = -np.linalg.solve(hd, g[..., None])[..., 0]
+        bad = ~np.all(np.isfinite(step), axis=1)
+        if np.any(bad):
+            failed[idx[bad]] = True   # singular or non-finite normal matrix: give up on these points
+            step[bad] = 0.0
         cost = 0.5 * (np.einsum("nk,nk->n", e, e) + prior ** 2)
         lam = np.ones(idx.size)
         for _ in range(40):
@@ -245,9 +267,11 @@ def profile_fit(lik: Likelihood, rho, x0, rd_center, rd_width, max_iter: int = 8
             if not np.any(worse):
                 break
             lam = np.where(worse, 0.5 * lam, lam)
+        lam = np.where(worse, 0.0, lam)   # no step that lowers the cost was found: stay put
         x[idx[:, None], cols] += lam[:, None] * step
-        dm = lam ** 2 * np.einsum("ni,nij,nj->n", step, h, step)
-        active[idx[dm < tol]] = False
+        with np.errstate(invalid="ignore"):
+            dm = lam ** 2 * np.einsum("ni,nij,nj->n", step, h, step)
+        active[idx[(dm < tol) & ~bad]] = False
     e, jac = lik.residuals_and_jacobian(x)
     j5 = jac[..., cols]
     h = np.einsum("nki,nkj->nij", j5, j5)
@@ -258,7 +282,7 @@ def profile_fit(lik: Likelihood, rho, x0, rd_center, rd_width, max_iter: int = 8
     with np.errstate(invalid="ignore"):
         sd = np.sqrt(np.linalg.inv(h)[:, 4, 4])
     log_lik = -0.5 * np.einsum("nk,nk->n", e, e) + lik.log_norm
-    failed = active | bad | ~np.isfinite(sd) | ~np.isfinite(log_lik)
+    failed = failed | active | bad | ~np.isfinite(sd) | ~np.isfinite(log_lik)
     return ProfileFit(x=x, log_lik=np.where(failed, -np.inf, log_lik), sd_rhodot=np.where(failed, np.inf, sd))
 
 
@@ -616,6 +640,7 @@ def build_reference(lik: Likelihood, region: Region, att4_init, rho_range, n0: i
     intervals = find_intervals(lik, region, att4_init, rho_range[0], rho_range[1], n_sweep=n_sweep)
     counter = {"evals": 0}
     parts = []
+    empty = []
     for branch, a, c in intervals:
         band = make_band(lik, region, att4_init, branch, (a, c))
 
@@ -631,8 +656,16 @@ def build_reference(lik: Likelihood, region: Region, att4_init, rho_range, n0: i
             counter["evals"] += int(ok.sum())
             return out
 
-        lo, hi, mid, shift, info = _quadtree(log_f, (a, c, 0.0, 1.0), n0, tol, max_level, max_cells)
+        try:
+            lo, hi, mid, shift, info = _quadtree(log_f, (a, c, 0.0, 1.0), n0, tol, max_level, max_cells)
+        except ReferencePosteriorError:
+            # The band satisfies the bounds on a but no point in it is admissible (the eccentricity
+            # or perigee bound excludes it all); it holds no mass. Recorded in info.
+            empty.append((branch, a, c))
+            continue
         parts.append((band, lo, hi, mid, shift, info))
+    if not parts:
+        raise ReferencePosteriorError("posterior is zero on every grid point of every band")
 
     shift = max(p[4] for p in parts)
     masses = [p[3] * np.exp(p[4] - shift) for p in parts]
@@ -646,7 +679,7 @@ def build_reference(lik: Likelihood, region: Region, att4_init, rho_range, n0: i
         prob=np.concatenate(masses) / total,
         log_z=float(np.log(total) + shift),
         n_evals=counter["evals"],
-        info={"intervals": intervals, "parts": infos,
+        info={"intervals": intervals, "parts": infos, "empty_bands": empty,
               "error_estimate": float(sum(i["error_estimate"] * m.sum() for i, m in zip(infos, masses)) / total)},
     )
 
@@ -692,3 +725,19 @@ def importance_check(lik: Likelihood, region: Region, ref: ReferencePosterior, a
         "cov": cov,
         "inadmissible_fraction": float(np.mean(~np.isfinite(log_target))),
     }
+
+
+def sample_states(lik: Likelihood, ref: ReferencePosterior, att4_init, n: int,
+                  rng: np.random.Generator) -> np.ndarray:
+    """n six-dimensional draws: (ρ, ρ̇) from the reference, the attributable from N(â, H⁻¹).
+
+    This is the reference's own model of the posterior (the Laplace step over the attributable);
+    `importance_check` measures how far it is from the exact six-dimensional posterior.
+    """
+    rr, _ = ref.sample(n, rng)
+    fit = conditional_fit(lik, rr, att4_init, Region())
+    chol = np.linalg.cholesky(fit.hess)
+    xi = rng.standard_normal((n, 4))
+    x = fit.x.copy()
+    x[:, :4] += np.linalg.solve(np.swapaxes(chol, 1, 2), xi[..., None])[..., 0]
+    return x

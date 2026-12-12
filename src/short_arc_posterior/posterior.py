@@ -185,10 +185,14 @@ class SamplerSettings:
 
 
 def _scales(post: OrbitPosterior, starts):
-    """Center and scale from the starting points: attributable scales from its conditional
-    covariance at the starts, range and range-rate scales from the spread of the starts."""
-    fit = conditional_fit(post.lik, starts[:, 4:], starts[0, :4], post.region)
-    cov4 = np.linalg.inv(fit.hess)
+    """Center and scale from the starting points: attributable scales from (J_aᵀ J_a)⁻¹ of the
+    residuals at the starts (the attributable's conditional covariance where the start fits the
+    data), range and range-rate scales from the spread of the starts. No fit is needed, so this
+    also works for starts that do not fit all the data (two-tracklet runs started from the first
+    tracklet's posterior)."""
+    _, jac = post.lik.residuals_and_jacobian(starts)
+    j4 = jac[..., :4]
+    cov4 = np.linalg.inv(np.einsum("nki,nkj->nij", j4, j4))
     sd4 = np.sqrt(np.median(np.einsum("nii->ni", cov4), axis=0))
     sd2 = starts[:, 4:].std(axis=0)
     scale = np.concatenate([sd4, np.maximum(sd2, 1e-9 * np.abs(starts[:, 4:]).mean(axis=0) + 1e-12)])
@@ -196,13 +200,21 @@ def _scales(post: OrbitPosterior, starts):
 
 
 def sample_posterior(post: OrbitPosterior, att4, sampler: str, rng: np.random.Generator,
-                     settings: SamplerSettings = SamplerSettings(), rho_range=None) -> samplers.Chains:
+                     settings: SamplerSettings = SamplerSettings(), rho_range=None,
+                     starts=None) -> samplers.Chains:
     """Run one of "dram", "stretch" or "tempering" on the posterior; draws returned in x.
 
-    The info dict gains "starts" (x) and "standardizer".
+    `starts` (at least as many rows as chains or walkers, and at least 12) replaces the starting
+    points from `starting_points`, for example draws from a one-tracklet posterior when sampling
+    a two-tracklet one. The info dict gains "starts" (x) and "standardizer".
     """
     n_start = settings.walkers if sampler == "stretch" else settings.chains
-    starts = starting_points(post, att4, max(n_start, 12), rng, rho_range=rho_range)
+    if starts is None:
+        starts = starting_points(post, att4, max(n_start, 12), rng, rho_range=rho_range)
+    else:
+        starts = np.asarray(starts, dtype=float)
+        if starts.shape[0] < max(n_start, 12) or not np.all(np.isfinite(post.log_prob(starts))):
+            raise samplers.SamplerError("starts must be at least max(chains, 12) states inside the region")
     std = _scales(post, starts)
     u0 = std.to_u(starts[:n_start])
     cov0 = 0.25 * np.eye(6)

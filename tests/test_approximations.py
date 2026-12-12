@@ -265,3 +265,32 @@ def test_empty_region_errors():
     lik, truth, att4, region, box = problem("geo", 120.0)
     with pytest.raises(ValueError):
         A.admissible_mixture(lik, CLASSES["leo"], att4)
+
+
+def test_moment_matched_gaussian_reproduces_its_draws(fitted, rng):
+    """Draws from a Gaussian in q, moment-matched back in q, give the same Gaussian."""
+    lik, _, fit = fitted
+    for coords in A.COORDINATES:
+        lap = A.Laplace.from_fit(fit, coords, lik.ref_pos, lik.ref_vel)
+        x = lap.sample_x(40_000, rng)
+        mm = A.Laplace.moment_matched(x, coords, lik.ref_pos, lik.ref_vel)
+        d = mm.mean - lap.mean
+        if coords in ("attributable", "equinoctial"):
+            k = 0 if coords == "attributable" else 5
+            d[k] = (d[k] + np.pi) % (2 * np.pi) - np.pi
+        z = np.linalg.solve(lap.factor, d)
+        assert np.max(np.abs(z)) < 0.05          # means agree within 0.05 sd in every direction
+        w = np.linalg.solve(lap.factor, mm.factor)
+        np.testing.assert_allclose(w @ w.T, np.eye(6), atol=0.05)
+
+
+def test_mixture_log_density_matches_scipy(rng):
+    k = 3
+    means = rng.standard_normal((k, 6))
+    a = rng.standard_normal((k, 6, 6))
+    covs = a @ np.swapaxes(a, 1, 2) + 0.5 * np.eye(6)
+    w = np.array([0.2, 0.5, 0.3])
+    gm = A.GaussianMixture(w, means, covs)
+    x = rng.standard_normal((40, 6)) * 0.5
+    want = np.log(sum(w[i] * stats.multivariate_normal(means[i], covs[i]).pdf(x) for i in range(k)))
+    np.testing.assert_allclose(gm.log_density(x, batch=7), want, rtol=1e-10)

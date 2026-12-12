@@ -152,3 +152,16 @@ def test_batch_of_states_matches_one_at_a_time():
     for k in range(4):
         rk, vk, pk = propagate(r0[k], v0[k], ts, stm=True)
         assert np.array_equal(r[k], rk) and np.array_equal(v[k], vk) and np.array_equal(phi[k], pk)
+
+
+def test_strongly_hyperbolic_long_propagation_converges():
+    """Far out on a strongly hyperbolic orbit the Stumpff functions overflow; the solver must
+    still bracket the root and conserve energy."""
+    rp, e = 7000.0, 50.0
+    vp = np.sqrt(MU_EARTH * (1.0 + e) / rp)
+    r0, v0 = np.array([rp, 0.0, 0.0]), np.array([0.0, vp, 0.0])
+    dt = np.array([-2e6, -1e4, 1e4, 2e6])
+    r, v = propagate(r0, v0, dt)
+    energy = 0.5 * np.sum(v * v, axis=1) - MU_EARTH / np.linalg.norm(r, axis=1)
+    e0 = 0.5 * vp ** 2 - MU_EARTH / rp
+    np.testing.assert_allclose(energy, e0, rtol=1e-9)

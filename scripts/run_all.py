@@ -19,7 +19,14 @@ REPO = Path(__file__).resolve().parents[1]
 
 # Study scripts, in the order they run. Each writes its own files under results/.
 STEPS: list[list[str]] = [
-    ["scripts/calibrate_samplers.py"],
+    ["calibrate_samplers.py"],
+    ["range_information.py"],
+    ["posterior_gallery.py"],
+    ["gaussianity_by_coordinates.py"],
+    ["two_tracklets.py"],
+    ["coverage.py"],
+    ["sampler_efficiency.py"],
+    ["make_summary.py"],
 ]
 
 

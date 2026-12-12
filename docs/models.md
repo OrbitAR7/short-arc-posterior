@@ -140,6 +140,8 @@ The integration therefore follows the posterior's geometry:
 
 **Starting attributable.** The class branches and the screen on a both use one attributable. On long arcs of nearby objects the quadratic attributable can be off by degrees. The reference therefore first replaces it with the attributable fitted at the best point of a 200-range profile sweep (`refine_attributable_at_profile`). Without this, a 300 s LEO tracklet screened out every grid point.
 
+**Empty branches.** A class branch can satisfy the bounds on a over a range interval while the eccentricity or perigee bound excludes every point in it. Its band then holds no mass and is skipped, recorded in `info["empty_bands"]`. The build fails only if every band is empty.
+
 **Check by importance sampling.** In all six dimensions, (ρ, ρ̇) is drawn from the reference and a from N(â, H⁻¹). The target is L(x) 1{admissible(x)}, with the same constant as m. The mean weight then estimates the normalizer without the Laplace step, and the weighted moments check the (ρ, ρ̇) marginal.
 
 ## 9. Samplers and diagnostics
@@ -233,3 +235,14 @@ All are compared with the reference through their (ρ, ρ̇) marginals (`approxi
 - Reference masses use 4 × 4 points per cell. Approximation masses are the fraction of its draws in each bin.
 - Draws without a state, or off the grid, count in the total but in no bin. Every bin gets half a pseudo-draw, so the result is at most about log(2N).
 - Binning can only lower a KL divergence. Monte Carlo noise adds a floor, measured by applying the same estimator to the reference's own exact draws: about 0.005–0.01 for 400,000 draws. Results are quoted with that floor.
+
+## 12. Studies
+
+Each script in `scripts/` states its design in its docstring and writes `results/<study>/summary.md`; `make_summary.py` joins them into `results/summary.md`. Choices common to several studies:
+- **Durations.** 10–160 s for LEO, which crosses the sky in minutes; 30–600 s for GTO and GEO.
+- **Shared references.** Reference posteriors are shared between studies through a cache keyed on `reference.REFERENCE_VERSION`.
+- **Cramér–Rao bound.** In the range study it is (JᵀJ)⁻¹ at the truth, for all six coordinates.
+- **Two-tracklet modes** come from multistart least squares on both tracklets: 100 starts drawn from the first tracklet's posterior, the best converged fit per revolution number, and Laplace weights over the optima inside the region.
+  - A long tempering run is not used as the reference. Run with 24 temperatures down to β = 10⁻¹⁰, it left whole replicas at a local optimum near the region's edge, χ² 10⁵ above the best fit. That run is not kept.
+  - The noise at which the second-best optimum would hold 1% of the mass is σ* = (Δχ²/2 ln 100)^½ arcsec. χ² scales as 1/σ², and the ratio of Laplace volumes is ignored.
+- **Coverage is frequentist:** a fixed truth with repeated noise. A Laplace approximation that does not exist (no equinoctial elements for an unbound fit) counts as a miss and is reported separately.

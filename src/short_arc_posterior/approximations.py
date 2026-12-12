@@ -162,6 +162,18 @@ def _from_q(q, coords, site_pos, site_vel):
     return out
 
 
+def _unwrap_about(angle):
+    """Angles shifted by multiples of 2π to lie within π of their circular mean."""
+    c = np.angle(np.mean(np.exp(1j * angle)))
+    return c + wrap_pi(angle - c)
+
+
+def _factor(cov):
+    """L with L Lᵀ = cov, through the Cholesky factor of the correlation matrix."""
+    sd = np.sqrt(np.diag(cov))
+    return sd[:, None] * np.linalg.cholesky(cov / np.outer(sd, sd))
+
+
 def _inverse_factor(h):
     """L with L Lᵀ = H⁻¹, through the Cholesky factor of the diagonally scaled H.
 
@@ -214,6 +226,38 @@ class Laplace:
         return cls(coords, mean, a @ _inverse_factor(fit.hess), np.asarray(site_pos, float),
                    np.asarray(site_vel, float))
 
+    @classmethod
+    def moment_matched(cls, x_draws, coords: str, site_pos, site_vel) -> "Laplace":
+        """The Gaussian in `coords` with the mean and covariance of the draws' images there.
+
+        This is the best Gaussian in q for a given posterior, so its distance from the posterior
+        measures how Gaussian the posterior is in those coordinates. For numerical stability the
+        images are first whitened by A L_x, with L_x the factor of the draws' covariance in x and
+        A = ∂q/∂x at their mean; the covariance is estimated in that frame and mapped back.
+        Angles (right ascension, mean longitude) are unwrapped about their circular mean.
+        """
+        x = np.array(x_draws, dtype=float)
+        x[:, 0] = _unwrap_about(x[:, 0])
+        q = _to_q(x, coords, site_pos, site_vel)
+        if not np.all(np.isfinite(q)):
+            raise ValueError(f"some draws have no {coords} elements")
+        if coords == "equinoctial":
+            q[:, 5] = _unwrap_about(q[:, 5])
+        xm = x.mean(axis=0)
+        lx = _factor(np.cov(x.T))
+        if coords == "attributable":
+            a = np.eye(6)
+        else:
+            a = attributable_jacobian(xm)
+            if coords == "equinoctial":
+                r, v = attributable_to_cartesian(xm, site_pos, site_vel)
+                a = np.linalg.solve(equinoctial_jacobian(cartesian_to_equinoctial(r, v)), a)
+        frame = a @ lx
+        qm = q.mean(axis=0)
+        u = np.linalg.solve(frame, (q - qm).T).T
+        return cls(coords, qm, frame @ np.linalg.cholesky(np.cov(u.T)), np.asarray(site_pos, float),
+                   np.asarray(site_vel, float))
+
     def sample_x(self, n: int, rng: np.random.Generator) -> np.ndarray:
         """n draws mapped to x; draws with no state (unbound equinoctial elements) are NaN rows."""
         return _from_q(self.mean + rng.standard_normal((n, 6)) @ self.factor.T, self.coords,
@@ -250,6 +294,23 @@ class GaussianMixture:
         k = rng.choice(self.weights.size, size=n, p=self.weights)
         chol = np.linalg.cholesky(self.covs)
         return self.means[k] + np.einsum("nij,nj->ni", chol[k], rng.standard_normal((n, 6)))
+
+    def log_density(self, x, batch: int = 512) -> np.ndarray:
+        """log of the mixture density at states x (N, 6); right ascension differences wrapped."""
+        x = np.atleast_2d(np.asarray(x, dtype=float))
+        chol = np.linalg.cholesky(self.covs)
+        log_det = 2.0 * np.sum(np.log(np.einsum("kii->ki", chol)), axis=1)
+        chol_inv = np.linalg.inv(chol)
+        out = np.empty(x.shape[0])
+        for s in range(0, x.shape[0], batch):
+            d = x[s:s + batch, None, :] - self.means[None]
+            d[..., 0] = wrap_pi(d[..., 0])
+            z = np.einsum("kij,nkj->nki", chol_inv, d)
+            lp = (np.log(self.weights)[None] - 0.5 * np.sum(z * z, axis=-1) - 0.5 * log_det[None]
+                  - 3.0 * LOG_2PI)
+            m = lp.max(axis=1, keepdims=True)
+            out[s:s + batch] = (m + np.log(np.sum(np.exp(lp - m), axis=1, keepdims=True)))[:, 0]
+        return out
 
 
 def admissible_extent(lik: Likelihood, region: Region, att4, n: int = 400):

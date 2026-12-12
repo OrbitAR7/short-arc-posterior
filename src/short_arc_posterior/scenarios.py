@@ -58,3 +58,30 @@ TRUTHS: dict[str, TruthOrbit] = {
     "gto": TruthOrbit(a=24_400.0, e=0.73, inc=27.0 * DEG, nu=150.0 * DEG, lat=20.0 * DEG),
     "geo": TruthOrbit(a=42_164.0, e=0.0002, inc=0.05 * DEG, nu=0.0, lat=0.0),
 }
+
+
+def single_tracklet(name: str, duration: float, n: int = 10, sigma: float | None = None, seed: int = 7,
+                    cls: str | None = None, region=None):
+    """Simulated one-tracklet problem for a truth orbit: (likelihood, true state, polynomial
+    attributable, region, (rho_lo, rho_hi) box).
+
+    The tracklet has n angles over `duration` s centred on t = 0, with noise sigma (default 1
+    arcsec), from the generic site. The region is `region` if given, else the class `cls`
+    (default: the truth's own class).
+    """
+    from .admissible import CLASSES, bounding_box
+    from .constants import ARCSEC
+    from .coordinates import cartesian_to_attributable
+    from .likelihood import Likelihood
+    from .observations import fit_attributable, simulate, tracklet_times
+
+    r, v = TRUTHS[name].state()
+    obs = simulate(r, v, 0.0, [tracklet_times(0.0, duration, n)], GENERIC_SITE,
+                   ARCSEC if sigma is None else sigma, np.random.default_rng(seed))
+    lik = Likelihood(obs)
+    rs, vs = GENERIC_SITE.state(0.0)
+    truth = cartesian_to_attributable(r, v, rs, vs)
+    att4 = fit_attributable(obs)
+    reg = region if region is not None else CLASSES[cls or name]
+    box = bounding_box(att4, rs, vs, reg)
+    return lik, truth, att4, reg, box[:2]

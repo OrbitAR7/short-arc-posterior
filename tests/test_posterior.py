@@ -64,6 +64,7 @@ def test_starting_points_are_admissible(geo, rng):
     assert np.all(np.abs(x[:, 4] - truth[4]) < 3000.0)
 
 
+@pytest.mark.slow
 def test_tempering_widens_the_starting_points():
     """Where the data rather than the class bounds set the range (GEO 600 s, general region),
     a lower temper spreads the starts wider. (On the three study cases the class region confines
@@ -97,18 +98,26 @@ def test_no_admissible_start_raises(geo, rng):
         P.starting_points(empty, att4, 4, rng, rho_range=box, max_rounds=2)
 
 
+@pytest.fixture(scope="module")
+def geo_starts(geo):
+    post, truth, att4, box = geo
+    return P.starting_points(post, att4, 16, np.random.default_rng(3), rho_range=box)
+
+
 @pytest.mark.parametrize("sampler", ["dram", "stretch", "tempering"])
-def test_sample_posterior_runs(geo, sampler, rng):
+def test_sample_posterior_runs(geo, geo_starts, sampler, rng):
     post, truth, att4, box = geo
     settings = P.SamplerSettings(warmup=100, draws=300, walkers=16, temps=2)
-    ch = P.sample_posterior(post, att4, sampler, rng, settings, rho_range=box)
+    ch = P.sample_posterior(post, att4, sampler, rng, settings, starts=geo_starts)
     n_chains = 16 if sampler == "stretch" else 4
     assert ch.samples.shape == (n_chains, 300, 6)
     assert np.all(np.isfinite(post.log_prob(ch.flat)))
     np.testing.assert_allclose(ch.log_prob, post.log_prob(ch.flat).reshape(n_chains, 300), rtol=1e-12)
     assert ch.info["starts"].shape == (n_chains, 6)
     with pytest.raises(ValueError, match="unknown sampler"):
-        P.sample_posterior(post, att4, "nuts", rng, settings, rho_range=box)
+        P.sample_posterior(post, att4, "nuts", rng, settings, starts=geo_starts)
+    with pytest.raises(SamplerError, match="starts"):
+        P.sample_posterior(post, att4, sampler, rng, settings, starts=geo_starts[:3])
 
 
 def synthetic_reference():

@@ -102,7 +102,8 @@ def solve_chi(r0n, sigma0, alpha, rp, dt, mu: float = MU_EARTH, max_iter: int = 
     """Solve the universal Kepler equation for chi (km^0.5).
 
     r0n, sigma0, alpha, rp have shape (N,) (one entry per initial state) and dt shape (m,) (s);
-    the result has shape (N, m). Newton's method safeguarded by bisection. The bracket follows
+    the result has shape (N, m). Newton's method safeguarded by bisection, which is used when a
+    Newton step would leave the bracket or fails to halve the previous step. The bracket follows
     from dT/dchi = r and rp <= r (<= ra for elliptic orbits) along the conic, so
     sqrt(mu)|dt|/ra <= |chi| <= sqrt(mu)|dt|/rp. Raises KeplerError if any root fails to converge.
     """
@@ -124,17 +125,31 @@ def solve_chi(r0n, sigma0, alpha, rp, dt, mu: float = MU_EARTH, max_iter: int = 
 
     done = target == 0.0
     chi = np.where(done, 0.0, chi)
+    dx_prev = np.full_like(chi, np.inf)   # no restriction on the first Newton step
     for _ in range(max_iter):
         psi = alpha * chi * chi
         c2, c3, _, _ = stumpff(psi)
-        t = chi ** 3 * c3 + sigma0 * chi ** 2 * c2 + r0n * chi * (1.0 - psi * c3) - target
-        r = chi ** 2 * c2 + sigma0 * chi * (1.0 - psi * c3) + r0n * (1.0 - psi * c2)
+        with np.errstate(over="ignore", invalid="ignore"):
+            t = chi ** 3 * c3 + sigma0 * chi ** 2 * c2 + r0n * chi * (1.0 - psi * c3) - target
+            r = chi ** 2 * c2 + sigma0 * chi * (1.0 - psi * c3) + r0n * (1.0 - psi * c2)
+        # On strongly hyperbolic orbits the Stumpff functions overflow at large |chi|. The time
+        # function increases with chi, so an overflowed value is +inf above the root (chi > 0) and
+        # -inf below it (chi < 0); without this the bracket never tightens.
+        t = np.where(np.isfinite(t), t, np.copysign(np.inf, chi))
         lo = np.where(t < 0.0, chi, lo)
         hi = np.where(t > 0.0, chi, hi)
-        newton = chi - t / r
-        inside = (newton > lo) & (newton < hi) & np.isfinite(newton)
+        with np.errstate(invalid="ignore", over="ignore"):
+            newton = chi - t / r
+            # Bisect when Newton leaves the bracket or does not at least halve the previous step
+            # (the safeguard of rtsafe, Press et al.). Far out on a hyperbola the time function is
+            # exponential in chi, and plain Newton then creeps toward the root by ~|alpha|^-1/2 a step.
+            # Steps already below 1e-6 relative are left to Newton: there t is near rounding level,
+            # and a bisection across a bracket that one-sided convergence left wide would undo them.
+            fast = (np.abs(2.0 * t) <= np.abs(dx_prev * r)) | (np.abs(t / r) <= 1e-6 * np.maximum(np.abs(chi), 1.0))
+        inside = (newton > lo) & (newton < hi) & np.isfinite(newton) & fast
         new = np.where(inside, newton, 0.5 * (lo + hi))
         step = np.abs(new - chi)
+        dx_prev = np.where(done, dx_prev, step)
         tol = 4.0 * np.finfo(float).eps * np.maximum(np.abs(new), 1.0)
         converged = (step <= tol) | (t == 0.0) | ((hi - lo) <= tol)
         chi = np.where(done, chi, new)

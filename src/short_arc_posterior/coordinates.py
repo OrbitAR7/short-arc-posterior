@@ -193,6 +193,30 @@ def cartesian_to_equinoctial(r, v, mu: float = MU_EARTH) -> np.ndarray:
     return np.array([a, h, k, p, q, lam])
 
 
+def _eccentric_longitude(lam, h, k, tol: float = 1e-14, max_iter: int = 100):
+    """Solve F + h cos F - k sin F = lambda for real arrays, h^2 + k^2 < 1.
+
+    g(F) increases monotonically (g' >= 1 - e > 0) and the root lies in [lambda - e, lambda + e];
+    Newton steps that leave the bracket are replaced by bisection. Raises RuntimeError if any root
+    fails to converge.
+    """
+    lam, h, k = (np.asarray(v, dtype=float) for v in (lam, h, k))
+    ecc = np.sqrt(h * h + k * k)
+    lo, hi = lam - ecc - 1e-12, lam + ecc + 1e-12
+    big_f = lam.copy()
+    for _ in range(max_iter):
+        g = big_f + h * np.cos(big_f) - k * np.sin(big_f) - lam
+        lo = np.where(g < 0.0, big_f, lo)
+        hi = np.where(g > 0.0, big_f, hi)
+        new = big_f - g / (1.0 - h * np.sin(big_f) - k * np.cos(big_f))
+        new = np.where((new > lo) & (new < hi), new, 0.5 * (lo + hi))
+        step = new - big_f
+        big_f = new
+        if np.all(np.abs(step) < tol * np.maximum(1.0, np.abs(big_f))):
+            return big_f
+    raise RuntimeError("equinoctial Kepler equation did not converge")
+
+
 def equinoctial_to_cartesian(elements, mu: float = MU_EARTH, tol: float = 1e-15, max_iter: int = 100):
     """Position (km) and velocity (km/s) from (a, h, k, p, q, lambda) (Broucke and Cefola 1972).
 
@@ -200,16 +224,12 @@ def equinoctial_to_cartesian(elements, mu: float = MU_EARTH, tol: float = 1e-15,
     The eccentric longitude F solves F + h cos F - k sin F = lambda by Newton's method.
     """
     a, h, k, p, q, lam = elements
-    big_f = lam + 0.0 * a
-    for _ in range(max_iter):
-        step = (big_f + h * np.cos(big_f) - k * np.sin(big_f) - lam) / (1.0 - h * np.sin(big_f) - k * np.cos(big_f))
-        big_f = big_f - step
-        if abs(step) < tol * max(1.0, abs(big_f)):
-            break
-    else:
-        raise RuntimeError("equinoctial Kepler equation did not converge")
-    # one more iteration so the derivative carried in a complex step is converged too
-    big_f = big_f - (big_f + h * np.cos(big_f) - k * np.sin(big_f) - lam) / (1.0 - h * np.sin(big_f) - k * np.cos(big_f))
+    # Real part by the bracketed solver (Newton from lambda fails near e = 1), then two Newton
+    # steps in the input's arithmetic, so a derivative carried in a complex step converges too.
+    big_f = _eccentric_longitude(np.atleast_1d(np.real(lam)), np.atleast_1d(np.real(h)),
+                                 np.atleast_1d(np.real(k)), tol, max_iter)[0] + 0.0 * a
+    for _ in range(2):
+        big_f = big_f - (big_f + h * np.cos(big_f) - k * np.sin(big_f) - lam) / (1.0 - h * np.sin(big_f) - k * np.cos(big_f))
     cf, sf = np.cos(big_f), np.sin(big_f)
     beta = np.sqrt(1.0 - h * h - k * k)
     b = 1.0 / (1.0 + beta)
@@ -312,23 +332,7 @@ def equinoctial_to_cartesian_batch(elements, mu: float = MU_EARTH, tol: float = 
     a = np.where(bad, 1.0, a)
     h = np.where(bad, 0.0, h)
     k = np.where(bad, 0.0, k)
-    # g(F) = F + h cos F - k sin F - lambda increases monotonically (g' >= 1 - e > 0), and the root
-    # lies in [lambda - e, lambda + e]; Newton steps that leave the bracket are replaced by bisection.
-    ecc = np.sqrt(h * h + k * k)
-    lo, hi = lam - ecc - 1e-12, lam + ecc + 1e-12
-    big_f = lam.copy()
-    for _ in range(max_iter):
-        g = big_f + h * np.cos(big_f) - k * np.sin(big_f) - lam
-        lo = np.where(g < 0.0, big_f, lo)
-        hi = np.where(g > 0.0, big_f, hi)
-        new = big_f - g / (1.0 - h * np.sin(big_f) - k * np.cos(big_f))
-        new = np.where((new > lo) & (new < hi), new, 0.5 * (lo + hi))
-        step = new - big_f
-        big_f = new
-        if np.all(np.abs(step) < tol * np.maximum(1.0, np.abs(big_f))):
-            break
-    else:
-        raise RuntimeError("equinoctial Kepler equation did not converge")
+    big_f = _eccentric_longitude(lam, h, k, tol, max_iter)
     cf, sf = np.cos(big_f), np.sin(big_f)
     beta = np.sqrt(1.0 - h * h - k * k)
     b = 1.0 / (1.0 + beta)
