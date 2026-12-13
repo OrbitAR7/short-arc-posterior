@@ -95,7 +95,7 @@ LEO 1.5 h and 3 h, GTO 12 h and GEO 24 h: every sampler succeeds in 8/8 runs.
 ![Two tracklets](results/figures/two_tracklet_modes.png)
 
 **Samplers** ([calibration](scripts/calibrate_samplers.py), [efficiency](scripts/sampler_efficiency.py)).
-- **Calibration.** All nine class-and-sampler pairs pass; the smallest p-value is 0.004, against a threshold of 0.01/6.
+- **Calibration.** All nine class-and-sampler pairs pass; the smallest p-value is 0.003, against a threshold of 0.01/6.
 - **Agreement with the reference.** On the three study cases (LEO 20 s, GTO 120 s, GEO 120 s), every run's range and range-rate marginals agree with the reference within 3.3 Monte Carlo standard errors.
 
 ![Sampler efficiency](results/figures/sampler_efficiency.png)

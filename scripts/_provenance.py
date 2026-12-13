@@ -13,11 +13,15 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def git_commit() -> str:
-    """Current commit hash, with "+uncommitted changes" if the work tree is dirty."""
+    """Current commit hash, with "+uncommitted changes" if tracked files outside results/ differ from it.
+
+    results/ is excluded because a script writes some of its own outputs there before it records
+    this header.
+    """
     try:
         head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True,
                               text=True, check=True).stdout.strip()
-        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=REPO,
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no", "--", ".", ":!results"], cwd=REPO,
                                capture_output=True, text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
