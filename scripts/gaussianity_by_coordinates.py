@@ -22,6 +22,13 @@ grid in (ρ, ρ̇), minus the Monte Carlo floor of the estimator (the same
 estimator applied to the reference's own draws). The threshold length is where
 the median excess KL first falls below 0.05 nats.
 
+The (ρ, ρ̇) marginal is a linear projection in attributable coordinates, so it
+cannot see errors in the angles. The best Gaussian is therefore also scored by
+the six-dimensional KL(posterior ‖ Gaussian), which does not depend on the
+chart. It is estimated from a second, independent set of 50,000 posterior
+draws (`approximations.kl_six_dimensional`). Also recorded: the share of those
+draws inside the least-squares Gaussian's nominal 95% ellipsoid in each set.
+
 Writes results/gaussianity_by_coordinates/{cases.csv,summary.md} and
 results/figures/gaussianity_by_coordinates.{png,pdf}.
 """
@@ -38,6 +45,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _study as S  # noqa: E402
 from _provenance import Clock, header  # noqa: E402
 
+from scipy import stats  # noqa: E402
+
 from short_arc_posterior import approximations as A  # noqa: E402
 from short_arc_posterior.reference import sample_states  # noqa: E402
 
@@ -46,6 +55,7 @@ SEEDS = [7, 8, 9]
 N_DRAWS = 400_000
 N_STATES = 50_000
 THRESHOLD = 0.05
+CHI2_6_95 = stats.chi2(6).ppf(0.95)
 COORD_LABEL = {"attributable": "Attributable", "cartesian": "Cartesian", "equinoctial": "Equinoctial"}
 
 
@@ -56,13 +66,15 @@ def one(name, duration, seed, kind):
     rng = np.random.default_rng([seed, int(duration), len(name), len(kind)])
     floor = A.binned_kl(ref, ref.sample(N_DRAWS, rng)[0])
     x = sample_states(lik, ref, att4, N_STATES, rng)
+    y = sample_states(lik, ref, att4, N_STATES, rng)   # independent draws for the six-dimensional KL
     row = {"class": name, "region": kind, "length_s": duration, "seed": seed, "floor": floor}
     for c in A.COORDINATES:
         try:
             g = A.Laplace.moment_matched(x, c, lik.ref_pos, lik.ref_vel)
             row[f"best_{c}"] = A.binned_kl(ref, g.sample_x(N_DRAWS, rng)[:, 4:]) - floor
+            row[f"kl6_{c}"], row[f"kl6_se_{c}"], _ = A.kl_six_dimensional(lik, region, ref.log_z, y, g)
         except (ValueError, np.linalg.LinAlgError):
-            row[f"best_{c}"] = np.nan
+            row[f"best_{c}"] = row[f"kl6_{c}"] = row[f"kl6_se_{c}"] = np.nan
     fit = A.fit_least_squares(lik, A.initial_guess(lik, region, att4))
     row["ls_converged"] = fit.converged
     row["ls_admissible"] = bool(region.contains(fit.x, lik.ref_pos, lik.ref_vel))
@@ -70,8 +82,10 @@ def one(name, duration, seed, kind):
         try:
             lap = A.Laplace.from_fit(fit, c, lik.ref_pos, lik.ref_vel)
             row[f"ls_{c}"] = A.binned_kl(ref, lap.sample_x(N_DRAWS, rng)[:, 4:]) - floor
+            row[f"ls_share95_{c}"] = float(np.mean(lap.mahalanobis2(y) <= CHI2_6_95))
         except (ValueError, np.linalg.LinAlgError):
-            row[f"ls_{c}"] = np.nan   # no such Gaussian: an unbound fit has no equinoctial elements
+            # no such Gaussian: an unbound fit has no equinoctial elements
+            row[f"ls_{c}"] = row[f"ls_share95_{c}"] = np.nan
     return row
 
 
@@ -183,6 +197,31 @@ def main(argv=None) -> int:
             vals = [S.fmt(np.nanmedian([r[f"best_{c}"] for r in sel]), 2) for c in A.COORDINATES]
             ok = sum(r["ls_converged"] and r["ls_admissible"] for r in sel)
             lines.append(f"| {S.CLASS_LABEL[name]} | {t:g} | " + " | ".join(vals) + f" | {ok}/{len(sel)} |")
+    for kind, label in (("any", "general region"), ("class", "class region")):
+        lines += ["", f"Six-dimensional KL(posterior ‖ best Gaussian), nats, {label}: medians over three noise "
+                  "realizations (largest Monte Carlo standard error in the table: "
+                  f"{np.nanmax([r[f'kl6_se_{c}'] for r in rows if r['region'] == kind for c in A.COORDINATES]):.2g}). "
+                  "Threshold lengths below 0.05 nats are in the last row of each class.", "",
+                  "| Class | τ (s) | Attributable | Cartesian | Equinoctial |", "|---|---|---|---|---|"]
+        for name in ("leo", "gto", "geo"):
+            for t in S.DURATIONS[name]:
+                sel = [r for r in rows if r["class"] == name and r["region"] == kind and r["length_s"] == t]
+                vals = [S.fmt(np.nanmedian([r[f"kl6_{c}"] for r in sel]), 2) for c in A.COORDINATES]
+                lines.append(f"| {S.CLASS_LABEL[name]} | {t:g} | " + " | ".join(vals) + " |")
+            cells = [threshold(S.DURATIONS[name], medians(rows, name, kind, f"kl6_{c}")) for c in A.COORDINATES]
+            lines.append(f"| {S.CLASS_LABEL[name]} | threshold | " + " | ".join(cells) + " |")
+    for kind, label in (("any", "general region"), ("class", "class region")):
+        lines += ["", f"Share of posterior draws inside the least-squares Gaussian's nominal 95% ellipsoid, {label}: "
+                  "range over three noise realizations (— where no fit has a Gaussian in that set).", "",
+                  "| Class | τ (s) | Attributable | Cartesian | Equinoctial |", "|---|---|---|---|---|"]
+        for name in ("leo", "gto", "geo"):
+            for t in S.DURATIONS[name]:
+                sel = [r for r in rows if r["class"] == name and r["region"] == kind and r["length_s"] == t]
+                cells = []
+                for c in A.COORDINATES:
+                    v = [r[f"ls_share95_{c}"] for r in sel if np.isfinite(r[f"ls_share95_{c}"])]
+                    cells.append(f"{min(v):.2f}–{max(v):.2f}" if v else "—")
+                lines.append(f"| {S.CLASS_LABEL[name]} | {t:g} | " + " | ".join(cells) + " |")
     lines += ["", "![Gaussianity by coordinates, general region](figures/gaussianity_by_coordinates_any.png)",
               "", "![Gaussianity by coordinates, class region](figures/gaussianity_by_coordinates_class.png)", ""]
     S.write_section("gaussianity_by_coordinates", "\n".join(lines))

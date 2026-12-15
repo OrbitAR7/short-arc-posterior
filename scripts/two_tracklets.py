@@ -8,8 +8,12 @@ period give multimodal posteriors, one mode per feasible number of revolutions;
 random-walk and ensemble samplers do not move between modes; parallel
 tempering does.
 
-For each case (class, tracklet length, gap between tracklet centres), simulates
-two tracklets of 10 angles at 1 arcsec from the class's truth orbit.
+For each case (class, tracklet length, gap between tracklet centres, prior
+region, noise), simulates two tracklets of 10 angles from the class's truth
+orbit. Most cases use 1 arcsec and the class prior. Three GTO cases use 30 s
+tracklets, the shortest the brief allows, because the χ² gap between
+revolution numbers shrinks roughly as τ²; one of them uses the general region
+and 5 arcsec, where a second revolution number can hold real mass.
 - Modes. Each draw is labelled by its number of revolutions between the
   tracklets, round(n Δt / 2π − c), with n the mean motion and c the fractional
   part common to all modes (their circular mean). The feasible labels are those
@@ -21,7 +25,12 @@ two tracklets of 10 angles at 1 arcsec from the class's truth orbit.
   weights. A long tempering run was tried as the reference first and rejected:
   it left whole replicas stuck at the region's edge, χ² 10⁵ above the best fit.
 - Noise for a second mode. χ² gaps scale as 1/σ², so each case also gives the
-  noise at which the second-best optimum would hold 1% of the mass.
+  noise at which the second-best optimum would hold 1% of the mass. Optima
+  outside the region have no prior mass whatever the noise, so σ* is given
+  both over all optima and over the optima inside the region.
+- If even the best optimum lies outside the region, the posterior's mass sits
+  on the region's edge. Least-squares optima then give no reference weights,
+  and the case reports none and no sampler success.
 - Sampler success. Eight independent runs of each sampler, started from draws
   of the first tracklet's posterior (which spans all modes). A run succeeds if
   the total-variation distance between its mode weights and the reference's is
@@ -61,8 +70,13 @@ from short_arc_posterior.site import GENERIC_SITE  # noqa: E402
 
 OUT = S.RESULTS / "two_tracklets"
 HOUR = 3600.0
-CASES = [("leo", 20.0, g * HOUR) for g in (1.5, 3.0, 6.0, 12.0)] + \
-        [("gto", 120.0, g * HOUR) for g in (12.0, 24.0, 48.0)] + [("geo", 120.0, 24.0 * HOUR)]
+#: (class, tracklet length s, gap s, prior region, noise arcsec)
+CASES = [("leo", 20.0, g * HOUR, "leo", 1.0) for g in (1.5, 3.0, 6.0, 12.0)] + \
+        [("gto", 120.0, g * HOUR, "gto", 1.0) for g in (12.0, 24.0, 48.0)] + \
+        [("geo", 120.0, 24.0 * HOUR, "geo", 1.0)] + \
+        [("gto", 30.0, 24.0 * HOUR, "gto", 1.0), ("gto", 30.0, 48.0 * HOUR, "gto", 1.0),
+         ("gto", 30.0, 24.0 * HOUR, "any", 5.0)]
+REGION_LABEL = {"leo": "class", "gto": "class", "geo": "class", "any": "general"}
 N_RUNS = 8
 SUCCESS_TV = 0.1
 RUN_SETTINGS = {
@@ -72,14 +86,14 @@ RUN_SETTINGS = {
 }
 
 
-def build(name, duration, gap, seed=7):
+def build(name, duration, gap, region_name=None, sigma_arcsec=1.0, seed=7):
     r, v = TRUTHS[name].state()
     obs = simulate(r, v, 0.0, [tracklet_times(0.0, duration, 10), tracklet_times(gap, duration, 10)],
-                   GENERIC_SITE, ARCSEC, np.random.default_rng(seed))
+                   GENERIC_SITE, sigma_arcsec * ARCSEC, np.random.default_rng(seed))
     first = obs.tracklet == 0
     obs1 = Observations(t=obs.t[first], ra=obs.ra[first], dec=obs.dec[first], sigma=obs.sigma,
                         site=obs.site, t_ref=obs.t_ref, tracklet=obs.tracklet[first])
-    region = CLASSES[name]
+    region = CLASSES[region_name or name]
     post2 = OrbitPosterior(Likelihood(obs), region)
     post1 = OrbitPosterior(Likelihood(obs1), region)
     return post1, post2, fit_attributable(obs, 0)
@@ -91,17 +105,21 @@ def revolutions(x, gap):
     return np.sqrt(MU_EARTH / a ** 3) * gap / (2.0 * np.pi)
 
 
-def run(name, duration, gap, sampler, k, settings):
+def run(name, duration, gap, region_name, sigma_arcsec, sampler, k, settings):
     """One sampler run; returns thinned revolution counts per chain and diagnostics."""
-    post1, post2, att4 = build(name, duration, gap)
-    rng = np.random.default_rng([int(gap), len(name), len(sampler), k])
+    post1, post2, att4 = build(name, duration, gap, region_name, sigma_arcsec)
+    # The seed of the published 1″ class-prior cases is unchanged; new cases add their length,
+    # region and noise.
+    extra = [] if (region_name == name and sigma_arcsec == 1.0 and duration != 30.0) else \
+        [int(duration), len(region_name), int(10 * sigma_arcsec)]
+    rng = np.random.default_rng([int(gap), len(name), len(sampler), k] + extra)
     pool = starting_points(post1, att4, 200, rng)
     starts = pool[rng.permutation(pool.shape[0])]
     ch = sample_posterior(post2, att4, sampler, rng, settings, starts=starts)
     revs = revolutions(ch.flat, gap).reshape(ch.samples.shape[:2])
     step = max(1, revs.shape[1] // 2000)
     best = ch.flat[np.argmax(ch.log_prob.ravel())]
-    return {"case": (name, duration, gap), "sampler": sampler, "run": k, "revs": revs[:, ::step],
+    return {"case": (name, duration, gap, region_name, sigma_arcsec), "sampler": sampler, "run": k, "revs": revs[:, ::step],
             "n_evals": ch.n_evals, "best": best, "rhat_revs": float(rhat(revs)),
             "swap": ch.info.get("swap_rate")}
 
@@ -116,12 +134,22 @@ def mode_weights(revs, c):
     return dict(zip(keys.tolist(), (counts / counts.sum()).tolist()))
 
 
+def same_case(a, b):
+    return all(a[k] == b[k] for k in ("class", "length_s", "gap_h", "region", "sigma_arcsec"))
+
+
+def case_name(r):
+    extra = "" if (r["length_s"] != 30.0 and r["region"] == "class" and r["sigma_arcsec"] == 1.0) else \
+        f", {r['length_s']:g} s" + ("" if r["region"] == "class" else f", general, {r['sigma_arcsec']:g}″")
+    return f"{S.CLASS_LABEL[r['class']]} {r['gap_h']:g} h{extra}"
+
+
 def tv(p, q):
     keys = set(p) | set(q)
     return 0.5 * sum(abs(p.get(k, 0.0) - q.get(k, 0.0)) for k in keys)
 
 
-def find_modes(name, duration, gap, n_starts=100):
+def find_modes(name, duration, gap, region_name=None, sigma_arcsec=1.0, n_starts=100):
     """Local optima of the two-tracklet likelihood by multistart least squares.
 
     Starts are draws of the first tracklet's posterior, which spans every revolution number the
@@ -129,8 +157,10 @@ def find_modes(name, duration, gap, n_starts=100):
     is kept. Returns, per label: χ², whether the optimum lies inside the class region, and the
     Laplace log evidence log L(x̂) + 3 log 2π − ½ log det JᵀJ (flat prior).
     """
-    post1, post2, att4 = build(name, duration, gap)
-    rng = np.random.default_rng([int(gap), len(name), 1])
+    post1, post2, att4 = build(name, duration, gap, region_name, sigma_arcsec)
+    extra = [] if (region_name in (None, name) and sigma_arcsec == 1.0 and duration != 30.0) else \
+        [int(duration), len(region_name or name), int(10 * sigma_arcsec)]
+    rng = np.random.default_rng([int(gap), len(name), 1] + extra)
     starts = starting_points(post1, att4, n_starts, rng)
     best = {}
     for x0 in starts:
@@ -160,8 +190,8 @@ def laplace_weights(modes, c):
     return dict(zip(inside, (w / w.sum()).tolist()))
 
 
-def feasible(name, gap, c):
-    reg = CLASSES[name]
+def feasible(region_name, gap, c):
+    reg = CLASSES[region_name]
     p_min = 2 * np.pi * np.sqrt(max(reg.a_min, 1.0) ** 3 / MU_EARTH)
     p_max = 2 * np.pi * np.sqrt(reg.a_max ** 3 / MU_EARTH)
     lo, hi = gap / p_max, gap / p_min
@@ -172,13 +202,15 @@ def circ_frac(revs):
     return float(np.mod(np.angle(np.mean(np.exp(2j * np.pi * np.ravel(revs)))) / (2 * np.pi), 1.0))
 
 
-def noise_for_second_mode(chi2_gap):
-    """Noise (arcsec) at which an optimum χ²_gap worse at 1″ would hold 1% of the best one's mass.
+def noise_for_second_mode(chi2_gap, sigma_arcsec=1.0):
+    """Noise (arcsec) at which an optimum χ²_gap worse at noise σ₀ would hold 1% of the best one's mass.
 
-    χ² scales as 1/σ², so the weight ratio is about exp(−χ²_gap / 2σ²) (the ratio of the Laplace
-    volumes is ignored); it reaches 1/100 at σ = (χ²_gap / 2 ln 100)^½.
+    χ² scales as 1/σ², so the weight ratio is about exp(−χ²_gap σ₀² / 2σ²) (the ratio of the
+    Laplace volumes is ignored); it reaches 1/100 at σ = σ₀ (χ²_gap / 2 ln 100)^½.
     """
-    return float(np.sqrt(chi2_gap / (2.0 * np.log(100.0)))) if np.isfinite(chi2_gap) else float("nan")
+    if not np.isfinite(chi2_gap):
+        return float("nan")
+    return float(sigma_arcsec * np.sqrt(chi2_gap / (2.0 * np.log(100.0))))
 
 
 def main(argv=None) -> int:
@@ -196,30 +228,40 @@ def main(argv=None) -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     case_rows, run_rows = [], []
     for cs, (ls_modes, n_starts) in zip(CASES, found):
-        name, duration, gap = cs
+        name, duration, gap, region_name, sig = cs
         opt = sorted(ls_modes.values(), key=lambda m: m["chi2"])
         inside = [m for m in opt if m["inside"]]
-        c = inside[0]["revs"] - np.round(inside[0]["revs"])
+        anchor = inside[0] if inside else opt[0]
+        c = anchor["revs"] - np.round(anchor["revs"])
         w_ref = laplace_weights(ls_modes, c)
-        feas, (lo, hi) = feasible(name, gap, c)
+        feas, (lo, hi) = feasible(region_name, gap, c)
         gap_any = opt[1]["chi2"] - opt[0]["chi2"] if len(opt) > 1 else float("inf")
         gap_in = inside[1]["chi2"] - inside[0]["chi2"] if len(inside) > 1 else float("inf")
         case_rows.append({
-            "class": name, "length_s": duration, "gap_h": gap / HOUR, "revs_range": f"{lo:.2f}–{hi:.2f}",
+            "class": name, "length_s": duration, "gap_h": gap / HOUR, "region": REGION_LABEL[region_name],
+            "sigma_arcsec": sig, "revs_range": f"{lo:.2f}–{hi:.2f}",
             "feasible": len(feas), "optima": len(opt), "optima_inside": len(inside),
-            "best_chi2": inside[0]["chi2"], "second_chi2_gap": gap_any, "second_inside_chi2_gap": gap_in,
-            "sigma_star_any": noise_for_second_mode(gap_any), "sigma_star_inside": noise_for_second_mode(gap_in),
-            "modes_1pct": sum(v >= 0.01 for v in w_ref.values()),
+            "best_chi2": opt[0]["chi2"], "best_inside": bool(opt[0]["inside"]),
+            "second_chi2_gap": gap_any, "second_inside_chi2_gap": gap_in,
+            "sigma_star_any": noise_for_second_mode(gap_any, sig),
+            "sigma_star_inside": noise_for_second_mode(gap_in, sig),
+            "modes_1pct": sum(v >= 0.01 for v in w_ref.values()) if w_ref else 0,
+            "has_reference": bool(w_ref),
+            "mode_weights": "; ".join(f"{k}: {v:.3f}" for k, v in sorted(w_ref.items()) if v >= 0.001),
             "optima_list": "; ".join(f"{int(np.round(m['revs'] - c))}: χ² {m['chi2']:.3g}"
                                      f"{'' if m['inside'] else ' (outside)'}"
                                      for m in sorted(opt, key=lambda m: m["revs"]))})
         for r in [r for r in runs if r["case"] == cs]:
             w = mode_weights(r["revs"], c)
             off = sum(v for k, v in w.items() if k not in w_ref)
-            run_rows.append({"class": name, "gap_h": gap / HOUR, "sampler": r["sampler"], "run": r["run"],
-                             "tv": tv(w, w_ref), "mass_off_optima": off,
+            dist = tv(w, w_ref) if w_ref else float("nan")
+            run_rows.append({"class": name, "length_s": duration, "gap_h": gap / HOUR,
+                             "region": REGION_LABEL[region_name], "sigma_arcsec": sig,
+                             "sampler": r["sampler"], "run": r["run"],
+                             "tv": dist, "mass_off_optima": off if w_ref else float("nan"),
                              "labels_seen": sum(v >= 0.01 for v in w.values()), "rhat_revs": r["rhat_revs"],
-                             "n_evals": r["n_evals"], "success": tv(w, w_ref) < SUCCESS_TV})
+                             "n_evals": r["n_evals"], "success": bool(w_ref) and dist < SUCCESS_TV,
+                             "has_reference": bool(w_ref)})
     for fname, rows in (("cases.csv", case_rows), ("runs.csv", run_rows)):
         with open(OUT / fname, "w", newline="") as f:
             wr = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -228,28 +270,39 @@ def main(argv=None) -> int:
     figure(case_rows, run_rows)
 
     lines = ["## Two tracklets: modes and samplers", "", header("two_tracklets.py", clock),
-             "Two tracklets of 10 angles at 1″ (20 s for LEO, 120 s for GTO and GEO), class prior. Optima from "
+             "Two tracklets of 10 angles each, at the noise and with the prior region given per case. Optima from "
              "multistart least squares on both tracklets (100 starts from the first tracklet's posterior); labels are "
-             "revolution numbers between the tracklets. χ² is for 40 scalar residuals. σ* is the noise at which the "
-             "second-best optimum would hold 1% of the best one's mass.", "",
-             "| Class | Gap (h) | Revolutions allowed by the class | Feasible labels | Optima found (label: χ²) | "
-             "Modes with ≥ 1% | σ* any optimum (″) | σ* optima inside the region (″) |",
-             "|---|---|---|---|---|---|---|---|"]
+             "revolution numbers between the tracklets. χ² is for 40 scalar residuals at the case's noise. σ* is the "
+             "noise at which the second-best optimum would hold 1% of the best one's mass, over all optima and over "
+             "those inside the region; an optimum outside the region has no prior mass at any noise. Reference "
+             "weights are the Laplace weights of the optima inside the region; none exist when even the best "
+             "optimum lies outside it.", "",
+             "| Class | Length (s) | Gap (h) | Region | σ (″) | Revolutions allowed | Feasible labels | "
+             "Optima found (label: χ²) | Reference weights | σ* any optimum (″) | σ* inside the region (″) |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in case_rows:
-        lines.append(f"| {S.CLASS_LABEL[r['class']]} | {r['gap_h']:g} | {r['revs_range']} | {r['feasible']} | "
-                     f"{r['optima_list']} | {r['modes_1pct']} | {S.fmt(r['sigma_star_any'], 3)} | "
+        weights = r["mode_weights"] or "none: best optimum outside the region"
+        lines.append(f"| {S.CLASS_LABEL[r['class']]} | {r['length_s']:g} | {r['gap_h']:g} | {r['region']} | "
+                     f"{r['sigma_arcsec']:g} | {r['revs_range']} | {r['feasible']} | "
+                     f"{r['optima_list']} | {weights} | {S.fmt(r['sigma_star_any'], 3)} | "
                      f"{S.fmt(r['sigma_star_inside'], 3)} |")
     lines += ["", f"Sampler runs started from the first tracklet's posterior. Success: total variation to the "
               f"optima's Laplace weights below {SUCCESS_TV}. Mass off the optima is draws whose revolution label has no "
               f"least-squares optimum inside the region (stuck at the region's edge or between optima).", "",
-              "| Class | Gap (h) | DRAM | Ensemble | Tempering |", "|---|---|---|---|---|"]
+              "| Class | Length (s) | Gap (h) | Region | σ (″) | DRAM | Ensemble | Tempering |",
+              "|---|---|---|---|---|---|---|---|"]
     for r in case_rows:
         cells = []
         for s_ in RUN_SETTINGS:
-            sel = [x for x in run_rows if x["class"] == r["class"] and x["gap_h"] == r["gap_h"] and x["sampler"] == s_]
+            sel = [x for x in run_rows if same_case(x, r) and x["sampler"] == s_]
+            if not r["mode_weights"]:
+                cells.append("no reference; labels seen in ≥ 1% of draws, median "
+                             f"{np.median([x['labels_seen'] for x in sel]):g}")
+                continue
             cells.append(f"{sum(x['success'] for x in sel)}/{len(sel)}; median mass off optima "
                          f"{np.median([x['mass_off_optima'] for x in sel]):.2f}")
-        lines.append(f"| {S.CLASS_LABEL[r['class']]} | {r['gap_h']:g} | " + " | ".join(cells) + " |")
+        lines.append(f"| {S.CLASS_LABEL[r['class']]} | {r['length_s']:g} | {r['gap_h']:g} | {r['region']} | "
+                     f"{r['sigma_arcsec']:g} | " + " | ".join(cells) + " |")
     lines += ["", "![Two tracklets](figures/two_tracklet_modes.png)", ""]
     S.write_section("two_tracklets", "\n".join(lines))
     print("\n".join(lines))
@@ -258,7 +311,7 @@ def main(argv=None) -> int:
 
 def figure(case_rows, run_rows):
     fig, axes = S.plt.subplots(1, 2, figsize=(10.5, 3.8))
-    names = [f"{S.CLASS_LABEL[r['class']]} {r['gap_h']:g} h" for r in case_rows]
+    names = [case_name(r) for r in case_rows]
     x = np.arange(len(case_rows))
     ax = axes[0]
     vals = [r["sigma_star_any"] for r in case_rows]
@@ -267,7 +320,7 @@ def figure(case_rows, run_rows):
         if not np.isfinite(v):
             ax.text(xi, 1.3, "no second\noptimum", ha="center", va="bottom", fontsize=6.5, color=S.INK2)
     ax.axhline(1.0, color=S.INK2, lw=0.8, ls="--")
-    ax.text(x[0] - 0.4, 0.85, "noise used: 1″", fontsize=7, color=S.INK2, ha="left", va="top")
+    ax.text(x[0] - 0.4, 0.85, "noise used: 1″ (5″ where marked)", fontsize=7, color=S.INK2, ha="left", va="top")
     ax.set_yscale("log")
     ax.set_ylim(0.5, 1000)
     ax.set_xticks(x, names, rotation=40, ha="right", fontsize=7)
@@ -277,8 +330,8 @@ def figure(case_rows, run_rows):
     ax = axes[1]
     width = 0.26
     for k, s_ in enumerate(RUN_SETTINGS):
-        rates = [np.mean([y["success"] for y in run_rows if y["class"] == r["class"] and y["gap_h"] == r["gap_h"]
-                          and y["sampler"] == s_]) for r in case_rows]
+        rates = [np.mean([y["success"] for y in run_rows if same_case(y, r) and y["sampler"] == s_])
+                 if r.get("has_reference", True) else np.nan for r in case_rows]
         ax.bar(x + (k - 1) * width, rates, width=width - 0.03, color=S.SERIES[k],
                label={"dram": "DRAM", "stretch": "Ensemble", "tempering": "Tempering"}[s_])
     ax.set_xticks(x, names, rotation=40, ha="right", fontsize=7)
@@ -295,9 +348,11 @@ def figures_only():
     def read(name):
         with open(OUT / name) as f:
             return list(csv.DictReader(f))
-    case_rows = [{"class": r["class"], "gap_h": float(r["gap_h"]), "sigma_star_any": float(r["sigma_star_any"])}
-                 for r in read("cases.csv")]
-    run_rows = [{"class": r["class"], "gap_h": float(r["gap_h"]), "sampler": r["sampler"],
+    keys = ("class", "length_s", "gap_h", "region", "sigma_arcsec")
+    conv = {"length_s": float, "gap_h": float, "sigma_arcsec": float}
+    case_rows = [{**{k: conv.get(k, str)(r[k]) for k in keys}, "sigma_star_any": float(r["sigma_star_any"]),
+                  "has_reference": bool(r["mode_weights"])} for r in read("cases.csv")]
+    run_rows = [{**{k: conv.get(k, str)(r[k]) for k in keys}, "sampler": r["sampler"],
                  "success": r["success"] == "True"} for r in read("runs.csv")]
     figure(case_rows, run_rows)
 
