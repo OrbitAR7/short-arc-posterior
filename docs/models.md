@@ -208,7 +208,7 @@ With the tempering, the starts are wider than the posterior where the data set i
 
 ## 11. Approximations
 
-All are compared with the reference through their (ρ, ρ̇) marginals (`approximations.py`).
+All are compared with the reference through their (ρ, ρ̇) marginals (`approximations.py`). The Gaussians are also compared in all six dimensions.
 
 **Batch least squares and the Laplace approximation.**
 - Levenberg–Marquardt on the whitened residuals, in attributable coordinates, with damping relative to diag(JᵀJ). It starts from the best point of a profile sweep over the region's box. A fit that does not converge is reported as such, not raised.
@@ -227,7 +227,7 @@ All are compared with the reference through their (ρ, ρ̇) marginals (`approxi
 - Each cell with admissible area gets a component at its centre, with standard deviations half the cell size; the ripple of such a lattice is about 1%. Its weight is proportional to the admissible area.
 - Its attributable part is the conditional fit â at the centre. Inside the cell the attributable moves with (ρ, ρ̇) as the linearized conditional fit says, with B = −(J_aᵀJ_a)⁻¹J_aᵀJ_ρρ̇. The component covariance is therefore [[H⁻¹ + B S Bᵀ, B S], [S Bᵀ, S]], with S the (ρ, ρ̇) block.
 - This departs from DeMars and Jah (2013), who use one attributable Gaussian, from the tracklet, for every component.
-- The cross term matters. Without it, the truth on a LEO tracklet lies thousands of χ² units outside its own component: the data fix the attributable far more tightly than a 50 km cell implies. An earlier version of this repository left the term out, and its mixture then covered the truth in 0–8% of LEO cases.
+- The cross term matters. Without it, the truth on a LEO tracklet lies thousands of χ² units outside its own component: the data fix the attributable far more tightly than a 50 km cell implies. An earlier version of this repository left the term out, and its mixture then covered the truth in 0–4% of 100 LEO noise realizations at each length.
 - A later tracklet updates each component by Gauss–Newton on the MAP objective ½|e|² + ½(x − m)ᵀP⁻¹(x − m). The posterior covariance is (JᵀJ + P⁻¹)⁻¹, and the weight is multiplied by the Laplace evidence. Both are exact for a linear model, and the test checks them against the Kalman update.
 
 **Importance sampling from the region.**
@@ -239,6 +239,11 @@ All are compared with the reference through their (ρ, ρ̇) marginals (`approxi
 - Draws without a state, or off the grid, count in the total but in no bin. Every bin gets half a pseudo-draw, so the result is at most about log(2N).
 - Binning can only lower a KL divergence. Monte Carlo noise adds a floor, measured by applying the same estimator to the reference's own exact draws: about 0.005–0.01 for 400,000 draws. Results are quoted with that floor.
 
+**KL divergence in six dimensions.** KL(p ‖ g) = E_p[log L(x) − log Z − log g_x(x)], averaged over reference draws x (range and range rate from the reference, the attributable from its conditional fit), with Z the reference's normalizer. Draws outside the region are dropped.
+- g_x is the Gaussian's density carried into attributable coordinates: log g_x(x) = log N(q(x); q̂, L_q L_qᵀ) + log |det ∂q/∂x|, using the factor L_q above and the Jacobian determinants of §5. A state with no image in q (an unbound orbit in equinoctial elements) has g_x = 0.
+- KL divergence does not depend on the coordinates it is computed in, so this measure does not favour the chart of the (ρ, ρ̇) marginal. A test checks that the three densities agree for a shrunk Gaussian, where the maps are linear.
+- The Monte Carlo standard error is reported with each value.
+
 ## 12. Studies
 
 Each script in `scripts/` states its design in its docstring and writes `results/<study>/summary.md`; `make_summary.py` joins them into `results/summary.md`. Choices common to several studies:
@@ -247,5 +252,5 @@ Each script in `scripts/` states its design in its docstring and writes `results
 - **Cramér–Rao bound.** In the range study it is (JᵀJ)⁻¹ at the truth, for all six coordinates.
 - **Two-tracklet modes** come from multistart least squares on both tracklets: 100 starts drawn from the first tracklet's posterior, the best converged fit per revolution number, and Laplace weights over the optima inside the region.
   - A long tempering run is not used as the reference. Run with 24 temperatures down to β = 10⁻¹⁰, it left whole replicas at a local optimum near the region's edge, χ² 10⁵ above the best fit. That run is not kept.
-  - The noise at which the second-best optimum would hold 1% of the mass is σ* = (Δχ²/2 ln 100)^½ arcsec. χ² scales as 1/σ², and the ratio of Laplace volumes is ignored.
+  - The noise at which the second-best optimum would hold 1% of the mass is σ* = σ₀ (Δχ²/2 ln 100)^½, with Δχ² computed at the case's noise σ₀. χ² scales as 1/σ², and the ratio of Laplace volumes is ignored.
 - **Coverage is frequentist:** a fixed truth with repeated noise. A Laplace approximation that does not exist (no equinoctial elements for an unbound fit) counts as a miss and is reported separately.
