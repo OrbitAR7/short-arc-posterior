@@ -224,7 +224,10 @@ All are compared with the reference through their (ρ, ρ̇) marginals (`approxi
 **Admissible-region Gaussian mixture** (after DeMars and Jah 2013).
 - The approximation is a uniform density on the admissible (ρ, ρ̇) set at a fixed attributable (the one from the profile sweep).
 - The set's extent is found on a 400 × 400 scan of the region's box. A 40 × 40 lattice of cells then covers the extent, and is scanned 10 times finer to find the admissible fraction of each cell.
-- Each cell with admissible area gets a component at its centre, with standard deviations half the cell size; the ripple of such a lattice is about 1%. Its weight is proportional to the admissible area. Its attributable part is the conditional fit at the centre, with covariance H⁻¹ and independent of (ρ, ρ̇).
+- Each cell with admissible area gets a component at its centre, with standard deviations half the cell size; the ripple of such a lattice is about 1%. Its weight is proportional to the admissible area.
+- Its attributable part is the conditional fit â at the centre. Inside the cell the attributable moves with (ρ, ρ̇) as the linearized conditional fit says, with B = −(J_aᵀJ_a)⁻¹J_aᵀJ_ρρ̇. The component covariance is therefore [[H⁻¹ + B S Bᵀ, B S], [S Bᵀ, S]], with S the (ρ, ρ̇) block.
+- This departs from DeMars and Jah (2013), who use one attributable Gaussian, from the tracklet, for every component.
+- The cross term matters. Without it, the truth on a LEO tracklet lies thousands of χ² units outside its own component: the data fix the attributable far more tightly than a 50 km cell implies. An earlier version of this repository left the term out, and its mixture then covered the truth in 0–8% of LEO cases.
 - A later tracklet updates each component by Gauss–Newton on the MAP objective ½|e|² + ½(x − m)ᵀP⁻¹(x − m). The posterior covariance is (JᵀJ + P⁻¹)⁻¹, and the weight is multiplied by the Laplace evidence. Both are exact for a linear model, and the test checks them against the Kalman update.
 
 **Importance sampling from the region.**

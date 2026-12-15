@@ -9,13 +9,16 @@
   ordinary batch orbit determination.
 - `admissible_mixture` and `update_mixture`: the admissible region as a
   uniform density in (ρ, ρ̇), approximated by a Gaussian mixture (after DeMars
-  and Jah 2013), with the attributable Gaussian from the tracklet; later
+  and Jah 2013), with each component's attributable from the conditional fit at
+  its centre and co-varying with (ρ, ρ̇) inside the cell; later
   tracklets update each component by a Gauss–Newton MAP step and reweight it by
   its Laplace evidence.
 - `importance_from_region`: importance sampling with (ρ, ρ̇) uniform over the
   region's box and the attributable from its conditional fit.
 - `binned_kl`: KL divergence from the reference to an approximation on a grid
   in (ρ, ρ̇).
+- `kl_six_dimensional`: KL divergence from the six-dimensional posterior to a
+  Gaussian in any coordinate set, which does not depend on the chart.
 
 All states are x = (α, δ, α̇, δ̇, ρ, ρ̇) at the reference epoch unless stated.
 See docs/models.md §11.
@@ -28,7 +31,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from .admissible import Region, bounding_box
-from .coordinates import (attributable_jacobian, attributable_to_cartesian,
+from .constants import MU_EARTH
+from .coordinates import (attributable_jacobian, attributable_log_det, attributable_to_cartesian,
                           cartesian_to_attributable_batch, cartesian_to_equinoctial,
                           cartesian_to_equinoctial_batch, equinoctial_jacobian,
                           equinoctial_to_cartesian_batch)
@@ -48,6 +52,7 @@ __all__ = [
     "update_mixture",
     "importance_from_region",
     "binned_kl",
+    "kl_six_dimensional",
 ]
 
 COORDINATES = ("attributable", "cartesian", "equinoctial")
@@ -276,6 +281,27 @@ class Laplace:
         z = np.linalg.solve(self.factor, d.T)
         return np.sum(z * z, axis=0)
 
+    def log_density_x(self, x) -> np.ndarray:
+        """log density in x (attributable coordinates) of this Gaussian in q, at states x (N, 6).
+
+        log N(q(x); mean, L Lᵀ) + log |det ∂q/∂x|, with the closed-form determinants of
+        docs/models.md §5: |det ∂(r, v)/∂x| = ρ⁴ cos²δ and
+        |det ∂(r, v)/∂(a, h, k, p, q, λ)| = 2 μ^{3/2} √a / (1 + p² + q²)².
+        States with no image in q (unbound, for equinoctial) get −inf.
+        """
+        x = np.atleast_2d(np.asarray(x, dtype=float))
+        _, log_det_l = np.linalg.slogdet(self.factor)
+        out = -0.5 * self.mahalanobis2(x) - log_det_l - 3.0 * LOG_2PI
+        if self.coords == "attributable":
+            return out
+        log_det = attributable_log_det(x)
+        if self.coords == "equinoctial":
+            q = _to_q(x, "equinoctial", self.site_pos, self.site_vel)
+            with np.errstate(invalid="ignore"):
+                log_det = log_det - (np.log(2.0) + 1.5 * np.log(MU_EARTH) + 0.5 * np.log(q[:, 0])
+                                     - 2.0 * np.log1p(q[:, 3] ** 2 + q[:, 4] ** 2))
+        return np.where(np.isfinite(log_det), out + log_det, -np.inf)
+
 
 # ---------------------------------------------------------------------------------------------
 # Admissible-region Gaussian mixture
@@ -337,12 +363,19 @@ def admissible_mixture(lik: Likelihood, region: Region, att4, n_rho: int = 40, n
 
     The lattice spans the admissible set's extent (`admissible_extent`), not the region's whole
     bounding box: with a class prior the set can be a thin strip of the box. The set is found on a
-    lattice `fine` times finer than the components, at the attributable
-    `att4` (a fixed attributable, as in DeMars and Jah 2013). Each component sits at a cell
-    centre with standard deviations `width` times the cell size (0.5 keeps the ripple of a
-    lattice of Gaussians near 1%) and weight proportional to the admissible area in its cell.
-    Its attributable part is the conditional fit at the cell centre, with covariance H⁻¹,
-    independent of (ρ, ρ̇).
+    lattice `fine` times finer than the components, at the attributable `att4`. Each component
+    sits at a cell centre with (ρ, ρ̇) standard deviations `width` times the cell size (0.5 keeps
+    the ripple of a lattice of Gaussians near 1%) and weight proportional to the admissible area
+    in its cell.
+
+    Its attributable part is the conditional fit â at the cell centre. Within the cell the
+    attributable moves with (ρ, ρ̇) as the linearized conditional fit says,
+    â(ρ, ρ̇) ≈ â + B (ρ − ρ_c, ρ̇ − ρ̇_c) with B = −(J_aᵀJ_a)⁻¹ J_aᵀ J_ρρ̇, so the component's
+    covariance is [[H⁻¹ + B S Bᵀ, B S], [S Bᵀ, S]], S the (ρ, ρ̇) block. This departs from DeMars
+    and Jah (2013), who use one attributable Gaussian for every component. Without the cross
+    term the component leaves out how the attributable co-varies with (ρ, ρ̇). Where the data
+    pin the attributable much tighter than a cell's width implies (LEO), the truth then lies far
+    outside its own component.
     """
     att4 = np.asarray(att4, float)
     if rho_range is None or rhodot_range is None:
@@ -362,10 +395,16 @@ def admissible_mixture(lik: Likelihood, region: Region, att4, n_rho: int = 40, n
     centres = np.column_stack([0.5 * (r_edges[ii] + r_edges[ii + 1]), 0.5 * (d_edges[jj] + d_edges[jj + 1])])
     fit = conditional_fit(lik, centres, att4, Region())   # attributable only; region not used here
     k = centres.shape[0]
+    _, jac = lik.residuals_and_jacobian(fit.x)
+    h_ar = np.einsum("nki,nkj->nij", jac[..., :4], jac[..., 4:])
+    b = -np.linalg.solve(fit.hess, h_ar)                       # (K, 4, 2): d â / d(ρ, ρ̇)
+    s = np.diag([(width * dr) ** 2, (width * dd) ** 2])
+    bs = b @ s
     covs = np.zeros((k, 6, 6))
-    covs[:, :4, :4] = np.linalg.inv(fit.hess)
-    covs[:, 4, 4] = (width * dr) ** 2
-    covs[:, 5, 5] = (width * dd) ** 2
+    covs[:, :4, :4] = np.linalg.inv(fit.hess) + bs @ np.swapaxes(b, 1, 2)
+    covs[:, :4, 4:] = bs
+    covs[:, 4:, :4] = np.swapaxes(bs, 1, 2)
+    covs[:, 4:, 4:] = s
     weights = frac[ii, jj]
     return GaussianMixture(weights=weights / weights.sum(), means=fit.x, covs=covs)
 
@@ -509,3 +548,20 @@ def binned_kl(ref: ReferencePosterior, rr, weights=None, n_bins: int = 60, k_sd:
     q = (q + 0.5 * w_bar) / (w_total + 0.5 * w_bar * q.size)
     sel = p > 0
     return float(np.sum(p[sel] * np.log(p[sel] / q[sel])))
+
+
+def kl_six_dimensional(lik: Likelihood, region: Region, log_z: float, x, gaussian: Laplace):
+    """KL(p ‖ g) in six dimensions, from draws x (N, 6) of p, with its Monte Carlo standard error.
+
+    p(x) = L(x) 1{x admissible} / Z is the posterior flat in x, with log Z = `log_z` (the
+    reference's normalizer); g is `gaussian` as a density in x (`Laplace.log_density_x`). KL is
+    invariant under a change of coordinates, so unlike `binned_kl` this does not favour the
+    chart the (ρ, ρ̇) marginal is taken in. Draws outside the region (p = 0) are dropped; their
+    share is returned. Returns (kl, standard error, share of draws admissible).
+    """
+    x = np.atleast_2d(np.asarray(x, dtype=float))
+    ok = region.contains(x, lik.ref_pos, lik.ref_vel)
+    if not np.any(ok):
+        raise ValueError("no draw is admissible")
+    d = lik.log_likelihood(x[ok]) - log_z - gaussian.log_density_x(x[ok])
+    return float(d.mean()), float(d.std(ddof=1) / np.sqrt(d.size)), float(ok.mean())

@@ -12,14 +12,14 @@ from scipy import stats
 
 from scenario_helpers import problem
 from short_arc_posterior import approximations as A
-from short_arc_posterior.admissible import CLASSES
+from short_arc_posterior.admissible import CLASSES, Region
 from short_arc_posterior.constants import ARCSEC
 from short_arc_posterior.coordinates import (attributable_to_cartesian, cartesian_to_equinoctial,
                                              cartesian_to_equinoctial_batch, equinoctial_to_cartesian,
                                              equinoctial_to_cartesian_batch)
 from short_arc_posterior.likelihood import Likelihood
 from short_arc_posterior.observations import simulate, tracklet_times
-from short_arc_posterior.reference import build_reference
+from short_arc_posterior.reference import build_reference, conditional_fit, sample_states
 from short_arc_posterior.scenarios import TRUTHS
 from short_arc_posterior.site import GENERIC_SITE
 
@@ -158,6 +158,22 @@ def test_mixture_is_uniform_on_the_admissible_set(rng):
     np.testing.assert_allclose(rr.std(axis=0) / sd, 1.0, atol=0.05)
 
 
+def test_mixture_attributable_follows_the_conditional_fit(rng):
+    """On a LEO tracklet the conditional attributable moves by many of its own standard deviations
+    across one lattice cell. A mixture draw's attributable must still fit the data at the draw's
+    (ρ, ρ̇): its squared Mahalanobis distance from the conditional fit there, under that fit's H,
+    should be about χ²₄ (mean 4). Without the cross-covariance its median is about 2600 here."""
+    lik, truth, att4, region, box = problem("leo", 40.0)
+    gm = A.admissible_mixture(lik, region, att4)
+    x = gm.sample_x(400, rng)
+    fit = conditional_fit(lik, x[:, 4:], x[:, :4], Region())
+    d = x[:, :4] - fit.x[:, :4]
+    m2 = np.einsum("ni,nij,nj->n", d, fit.hess, d)
+    # The linearization over half a cell adds a little; 4 ± 0.6 is about 3 standard errors of the
+    # mean of 400 χ²₄ values (sd 2.83/√400 = 0.14), widened for that second-order term.
+    assert abs(np.median(m2) - stats.chi2(4).median()) < 0.6 and abs(m2.mean() - 4.0) < 0.6
+
+
 class LinearModel:
     """Whitened residuals e = (y − G x)/σ, for checking the mixture update exactly."""
 
@@ -294,3 +310,50 @@ def test_mixture_log_density_matches_scipy(rng):
     x = rng.standard_normal((40, 6)) * 0.5
     want = np.log(sum(w[i] * stats.multivariate_normal(means[i], covs[i]).pdf(x) for i in range(k)))
     np.testing.assert_allclose(gm.log_density(x, batch=7), want, rtol=1e-10)
+
+
+# --- Densities in x and the six-dimensional KL -------------------------------------------------
+
+@pytest.mark.parametrize("coords", ("cartesian", "equinoctial"))
+def test_log_density_x_agrees_across_coordinates_in_the_linear_regime(fitted, coords, rng):
+    """Shrunk by 1e-4, a Gaussian in any q maps almost linearly to N(x̂, H⁻¹) in x, so its density
+    in x (with the Jacobian determinant) must equal the attributable one. The shrink factor
+    balances two errors: the curvature of the map grows with it, and the rounding of x → q
+    relative to the shrunk spread grows as its inverse (equinoctial: max error 1.5e-4 at 1e-4,
+    2e-3 at 1e-5, 0.18 at 1e-7). 1e-3 in log density bounds both at 1e-4."""
+    lik, _, fit = fitted
+    base = A.Laplace.from_fit(fit, "attributable", lik.ref_pos, lik.ref_vel)
+    lap = A.Laplace.from_fit(fit, coords, lik.ref_pos, lik.ref_vel)
+    small_a = A.Laplace("attributable", base.mean, 1e-4 * base.factor, base.site_pos, base.site_vel)
+    small_q = A.Laplace(coords, lap.mean, 1e-4 * lap.factor, lap.site_pos, lap.site_vel)
+    x = small_a.sample_x(2000, rng)
+    np.testing.assert_allclose(small_q.log_density_x(x), small_a.log_density_x(x), atol=1e-3)
+
+
+def test_log_density_x_is_a_normalized_density(fitted, rng):
+    """Importance check that the attributable Gaussian's density in x integrates to one:
+    E_g[p_x / g_x] for p_x the Cartesian Gaussian's density in x, sampled from the attributable
+    one. Both are N(x̂, H⁻¹) in the linear regime, so the mean ratio is 1."""
+    lik, _, fit = fitted
+    base = A.Laplace.from_fit(fit, "attributable", lik.ref_pos, lik.ref_vel)
+    cart = A.Laplace.from_fit(fit, "cartesian", lik.ref_pos, lik.ref_vel)
+    small_a = A.Laplace("attributable", base.mean, 1e-4 * base.factor, base.site_pos, base.site_vel)
+    small_c = A.Laplace("cartesian", cart.mean, 1e-4 * cart.factor, cart.site_pos, cart.site_vel)
+    x = small_a.sample_x(20_000, rng)
+    ratio = np.exp(small_c.log_density_x(x) - small_a.log_density_x(x))
+    assert abs(ratio.mean() - 1.0) < 0.01
+
+
+@pytest.mark.slow
+def test_kl_six_dimensional_on_a_long_arc():
+    """On a long, well-observed arc the posterior is Gaussian: the moment-matched Gaussian in
+    attributable or Cartesian coordinates is within 0.01 nats of it in six dimensions."""
+    lik, att4, region, ref = long_arc_reference()
+    rng = np.random.default_rng(3)
+    x = sample_states(lik, ref, att4, 20_000, rng)
+    y = sample_states(lik, ref, att4, 20_000, rng)
+    for coords in ("attributable", "cartesian"):
+        g = A.Laplace.moment_matched(x, coords, lik.ref_pos, lik.ref_vel)
+        kl, se, frac = A.kl_six_dimensional(lik, region, ref.log_z, y, g)
+        assert frac > 0.99
+        assert abs(kl) < 0.01 + 4 * se
