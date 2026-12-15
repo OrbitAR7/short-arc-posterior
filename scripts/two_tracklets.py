@@ -192,7 +192,8 @@ def laplace_weights(modes, c):
 
 def feasible(region_name, gap, c):
     reg = CLASSES[region_name]
-    p_min = 2 * np.pi * np.sqrt(max(reg.a_min, 1.0) ** 3 / MU_EARTH)
+    # A bound orbit has a ≥ its perigee radius, so the perigee floor bounds a where a_min does not.
+    p_min = 2 * np.pi * np.sqrt(max(reg.a_min, reg.rp_min) ** 3 / MU_EARTH)
     p_max = 2 * np.pi * np.sqrt(reg.a_max ** 3 / MU_EARTH)
     lo, hi = gap / p_max, gap / p_min
     return list(range(int(np.ceil(lo - c - 0.5)), int(np.floor(hi - c + 0.5)) + 1)), (lo, hi)
