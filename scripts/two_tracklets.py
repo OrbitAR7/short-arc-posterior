@@ -311,37 +311,48 @@ def main(argv=None) -> int:
 
 
 def figure(case_rows, run_rows):
-    fig, axes = S.plt.subplots(1, 2, figsize=(10.5, 3.8))
+    fig, axes = S.plt.subplots(1, 2, figsize=(10.5, 4.4))
     names = [case_name(r) for r in case_rows]
     x = np.arange(len(case_rows))
     ax = axes[0]
     vals = [r["sigma_star_any"] for r in case_rows]
     ax.bar(x, [v if np.isfinite(v) else 0.0 for v in vals], width=0.6, color=S.SERIES[0])
+    ax.scatter(x, [r["sigma_arcsec"] for r in case_rows], marker="_", s=260, lw=1.6, color=S.INK, zorder=3,
+               label="noise used in the case")
     for xi, v in zip(x, vals):
         if not np.isfinite(v):
-            ax.text(xi, 1.3, "no second\noptimum", ha="center", va="bottom", fontsize=6.5, color=S.INK2)
-    ax.axhline(1.0, color=S.INK2, lw=0.8, ls="--")
-    ax.text(x[0] - 0.4, 0.85, "noise used: 1″ (5″ where marked)", fontsize=7, color=S.INK2, ha="left", va="top")
+            ax.text(xi, 1.3, "no second optimum", rotation=90, ha="center", va="bottom", fontsize=6.5,
+                    color=S.INK2)
     ax.set_yscale("log")
     ax.set_ylim(0.5, 1000)
-    ax.set_xticks(x, names, rotation=40, ha="right", fontsize=7)
+    ax.set_xticks(x, names, rotation=45, ha="right", fontsize=7)
     ax.set_ylabel("Noise at which a second optimum\nholds 1% of the mass (arcsec)", fontsize=8, color=S.INK2)
     ax.set_title("Distance from a second revolution mode", fontsize=9, color=S.INK)
+    ax.legend(fontsize=7, frameon=False, loc="upper right")
     S.style(ax)
     ax = axes[1]
     width = 0.26
+    rates_by = {}
     for k, s_ in enumerate(RUN_SETTINGS):
         rates = [np.mean([y["success"] for y in run_rows if same_case(y, r) and y["sampler"] == s_])
                  if r.get("has_reference", True) else np.nan for r in case_rows]
+        rates_by[s_] = rates
         ax.bar(x + (k - 1) * width, rates, width=width - 0.03, color=S.SERIES[k],
                label={"dram": "DRAM", "stretch": "Ensemble", "tempering": "Tempering"}[s_])
-    ax.set_xticks(x, names, rotation=40, ha="right", fontsize=7)
+    for i, r in enumerate(case_rows):
+        if not r.get("has_reference", True):
+            ax.text(x[i], 0.02, "no reference", rotation=90, ha="center", va="bottom", fontsize=6.5, color=S.INK2)
+        elif all(rates_by[s_][i] == 0 for s_ in RUN_SETTINGS):
+            ax.text(x[i], 0.02, f"0/{N_RUNS} for all three", rotation=90, ha="center", va="bottom", fontsize=6.5,
+                    color=S.INK2)
+    ax.set_xticks(x, names, rotation=45, ha="right", fontsize=7)
     ax.set_ylim(0, 1.05)
     ax.set_ylabel(f"Share of {N_RUNS} runs with TV < {SUCCESS_TV}", fontsize=8, color=S.INK2)
     ax.set_title("Samplers started across the first tracklet's posterior", fontsize=9, color=S.INK)
-    ax.legend(fontsize=7, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.3), ncol=3)
     S.style(ax)
-    fig.tight_layout()
+    handles, labels_ = ax.get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.legend(handles, labels_, fontsize=7, frameon=False, loc="lower center", bbox_to_anchor=(0.75, 0.0), ncol=3)
     S.save(fig, "two_tracklet_modes")
 
 
